@@ -137,6 +137,12 @@ class StarPageCache
             return $html;
         }
 
+        if (($phase & PHP_OUTPUT_HANDLER_FINAL) === 0) {
+            self::$currentPageKey = null;
+            StarResponseController::doNotCache();
+            return $html;
+        }
+
         if (self::$currentPageKey === null || strlen(trim($html)) < 10) {
             if (StarResponseController::hasPrivateResponseHeaders()) {
                 StarResponseController::doNotCache();
@@ -217,6 +223,14 @@ class StarPageCache
             if (!ob_end_clean()) {
                 return false;
             }
+        }
+        if (
+            StarResponseController::hasPrivateResponseHeaders()
+            || !StarResponseController::canSharePage()
+        ) {
+            self::$currentPageKey = null;
+            StarResponseController::doNotCache();
+            return false;
         }
         self::$servingHit = true;
         self::$bufferLevel = null;

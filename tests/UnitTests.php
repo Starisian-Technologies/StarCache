@@ -490,6 +490,79 @@ class UnitTests extends TestCase
         }
     }
 
+    public function testPageCacheDoesNotStoreNonFinalOutputFlush(): void
+    {
+        $property = new \ReflectionProperty(StarPageCache::class, 'currentPageKey');
+        try {
+            $property->setValue(null, 'sample');
+            $html = 'partial page prefix';
+
+            self::assertSame(
+                $html,
+                StarPageCache::capturePageOutput(
+                    $html,
+                    PHP_OUTPUT_HANDLER_START | PHP_OUTPUT_HANDLER_WRITE
+                )
+            );
+            self::assertNull($property->getValue());
+            self::assertSame([], array_filter(
+                array_keys($GLOBALS['_starcache_wpcache']),
+                static fn ($key): bool => str_starts_with($key, 'starcache_page:')
+            ));
+            self::assertContains(
+                'Cache-Control: no-store, no-cache, must-revalidate',
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+        } finally {
+            $property->setValue(null, null);
+            $GLOBALS['_starcache_test_response_headers'] = [];
+        }
+    }
+
+    public function testPageCacheRejectsHitWhenNestedHandlerAddsPrivateHeader(): void
+    {
+        $level = ob_get_level();
+        $status = http_response_code(200);
+        $pageKey = new \ReflectionProperty(StarPageCache::class, 'currentPageKey');
+        $bufferLevel = new \ReflectionProperty(StarPageCache::class, 'bufferLevel');
+        try {
+            ob_start();
+            StarPageCache::startPageCache();
+            StarResponseController::apply();
+            self::assertTrue(StarResponseController::canSharePage());
+
+            ob_start(static function (string $html, int $phase): string {
+                if (($phase & PHP_OUTPUT_HANDLER_FINAL) !== 0) {
+                    $GLOBALS['_starcache_test_response_headers'][] = 'Set-Cookie: nested=private';
+                }
+                return $html;
+            });
+            $serve = new \ReflectionMethod(StarPageCache::class, 'serveCachedPage');
+
+            self::assertFalse($serve->invoke(null, ['html' => 'cached page']));
+            self::assertContains(
+                'Set-Cookie: nested=private',
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertContains(
+                'Cache-Control: no-store, no-cache, must-revalidate',
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+            self::assertNull($pageKey->getValue());
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+            $pageKey->setValue(null, null);
+            $bufferLevel->setValue(null, null);
+            if (is_int($status)) {
+                http_response_code($status);
+            }
+        }
+    }
+
     public function testPageCacheDiscardsOwnedBuffersBeforeServingHit(): void
     {
         $level = ob_get_level();
