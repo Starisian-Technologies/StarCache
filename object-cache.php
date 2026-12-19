@@ -27,7 +27,13 @@ require_once $starCacheDir . '/StarObjectCache.php';
 unset($starCacheDir);
 
 StarCacheAdapter::init();
-if (StarCacheAdapter::getConnection() instanceof Redis && StarObjectCache::prepare()) {
+$starCacheReady = StarCacheAdapter::getConnection() instanceof Redis && StarObjectCache::prepare();
+if (!$starCacheReady && (extension_loaded('redis') || defined('WP_REDIS_HOST') || defined('WP_REDIS_PORT'))) {
+    StarObjectCache::markUnavailable();
+}
+
+// Defining wp_cache_init tells core to skip cache.php, even in local fallback mode.
+if ($starCacheReady || extension_loaded('redis') || defined('WP_REDIS_HOST') || defined('WP_REDIS_PORT')) {
     function wp_cache_init()
     {
         $GLOBALS['wp_object_cache'] = new StarObjectCache();
@@ -116,11 +122,5 @@ if (StarCacheAdapter::getConnection() instanceof Redis && StarObjectCache::prepa
             'add_multiple', 'set_multiple', 'get_multiple', 'delete_multiple', 'flush_runtime', 'flush_group',
         ], true);
     }
-} elseif (extension_loaded('redis') || defined('WP_REDIS_HOST') || defined('WP_REDIS_PORT')) {
-    StarObjectCache::markUnavailable();
-
-    function wp_cache_init()
-    {
-        $GLOBALS['wp_object_cache'] = new StarObjectCache();
-    }
 }
+unset($starCacheReady);

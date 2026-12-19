@@ -474,6 +474,22 @@ class UnitTests extends TestCase
         $this->assertFalse(StarResponseController::isEligible());
     }
 
+    public function testLateCookieProtectsShortAndUnroutedOutput(): void
+    {
+        $property = new \ReflectionProperty(StarPageCache::class, 'currentPageKey');
+        try {
+            foreach ([null, 'sample'] as $key) {
+                $property->setValue(null, $key);
+                $GLOBALS['_starcache_test_response_headers'] = ['Set-Cookie: session=private'];
+                self::assertSame('ok', StarPageCache::capturePageOutput('ok', PHP_OUTPUT_HANDLER_FINAL));
+                self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+            }
+        } finally {
+            $property->setValue(null, null);
+            $GLOBALS['_starcache_test_response_headers'] = [];
+        }
+    }
+
     public function testPageCacheDiscardsOwnedBuffersBeforeServingHit(): void
     {
         $level = ob_get_level();
@@ -511,7 +527,17 @@ class UnitTests extends TestCase
             echo 'nested:';
             StarResponseController::apply();
             $serve = new \ReflectionMethod(StarPageCache::class, 'serveCachedPage');
-            $serve->invoke(null, $cached);
+            $cached['headers'] = [
+                'X-Robots-Tag: noindex', 'Set-Cookie: private=1', 'Cache-Control: private',
+                "Content-Language: en\r\nSet-Cookie: bad", 'Link: </?secret=1>; rel=canonical',
+            ];
+            self::assertTrue($serve->invoke(null, $cached));
+            $sent = $GLOBALS['_starcache_test_response_headers'];
+            self::assertContains('X-Robots-Tag: noindex', $sent);
+            self::assertNotContains('Set-Cookie: private=1', $sent);
+            self::assertNotContains('Cache-Control: private', $sent);
+            self::assertNotContains($cached['headers'][3], $sent);
+            self::assertNotContains($cached['headers'][4], $sent);
 
             self::assertSame($level + 1, ob_get_level());
             self::assertSame('parent:prefix:template content', ob_get_contents());
@@ -719,26 +745,33 @@ class UnitTests extends TestCase
 
     public function testPrivateFragmentCannotReplaceAnonymousFragment(): void
     {
-        ob_start();
-        self::assertFalse(StarPageCache::getFragment('title'));
-        echo 'public';
-        StarPageCache::saveFragment('title');
-        self::assertSame('public', ob_get_clean());
-
-        $_COOKIE['session'] = 'private';
+        $level = ob_get_level();
         try {
             ob_start();
             self::assertFalse(StarPageCache::getFragment('title'));
-            echo 'personal';
+            echo 'public';
             StarPageCache::saveFragment('title');
-            self::assertSame('personal', ob_get_clean());
-        } finally {
-            unset($_COOKIE['session']);
-        }
+            self::assertSame('public', ob_get_clean());
 
-        ob_start();
-        self::assertTrue(StarPageCache::getFragment('title'));
-        self::assertSame('public', ob_get_clean());
+            $_COOKIE['session'] = 'private';
+            try {
+                ob_start();
+                self::assertFalse(StarPageCache::getFragment('title'));
+                echo 'personal';
+                StarPageCache::saveFragment('title');
+                self::assertSame('personal', ob_get_clean());
+            } finally {
+                unset($_COOKIE['session']);
+            }
+
+            ob_start();
+            self::assertTrue(StarPageCache::getFragment('title'));
+            self::assertSame('public', ob_get_clean());
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+        }
     }
 
     public function testResponsePrivacyHeadersPreventFragmentReadsAndWrites(): void
@@ -1435,6 +1468,8 @@ class UnitTests extends TestCase
         ];
 
         try {
+            self::assertFalse($cache->flushSite());
+            self::assertFalse($cache->flush());
             foreach ($mutations as $mutate) {
                 @unlink($marker);
                 $mutate();

@@ -109,8 +109,11 @@ class StarPageCache
             }
             $cached = StarCacheAdapter::get($key, self::GROUP_PAGE);
             if (is_array($cached) && is_string($cached['html'] ?? null)) {
-                self::serveCachedPage($cached);
-                exit;
+                if (self::serveCachedPage($cached)) {
+                    exit;
+                }
+                StarResponseController::doNotCache();
+                return $template;
             }
             self::$currentPageKey = $key;
             return $template;
@@ -131,8 +134,14 @@ class StarPageCache
     {
         if (
             self::$servingHit || ($phase & PHP_OUTPUT_HANDLER_CLEAN) !== 0
-            || self::$currentPageKey === null || strlen(trim($html)) < 10
         ) {
+            return $html;
+        }
+
+        if (self::$currentPageKey === null || strlen(trim($html)) < 10) {
+            if (StarResponseController::hasPrivateResponseHeaders()) {
+                StarResponseController::doNotCache();
+            }
             return $html;
         }
 
@@ -144,7 +153,11 @@ class StarPageCache
 
         $filteredTtl = apply_filters('starcache_page_ttl', self::TTL_PAGE);
         $ttl         = is_numeric($filteredTtl) ? (int) $filteredTtl : self::TTL_PAGE;
-        $payload = ['html' => $html, 'time' => time()];
+        $payload = [
+            'html' => $html,
+            'time' => time(),
+            'headers' => self::contentHeaders(headers_list()),
+        ];
 
         if (!StarCacheAdapter::set(self::$currentPageKey, $payload, $ttl, self::GROUP_PAGE)) {
             error_log('[StarCache] Page cache write failed.');
@@ -157,26 +170,72 @@ class StarPageCache
     }
 
     /**
+     * Validate on both write and read, including payloads from older versions.
+     * @param array<mixed> $headers
+     * @return list<string>
+     */
+    private static function contentHeaders(array $headers): array
+    {
+        $safe = [];
+        foreach ($headers as $line) {
+            if (!is_string($line) || preg_match('/[\x00-\x1f\x7f]/', $line)) {
+                continue;
+            }
+            if (
+                preg_match('/^(?:content-language|x-robots-tag):/i', $line)
+                || preg_match('~^content-type: *text/html(?:; *charset=[a-z0-9._-]+)?$~i', $line)
+                || preg_match('/^vary: *(?:cookie, *)?accept-encoding *$/i', $line)
+                || preg_match('~^link: *<[^?@<>]+>; *rel="?canonical"?$~i', $line)
+            ) {
+                $safe[] = $line;
+            }
+        }
+        return $safe;
+    }
+
+    /**
      * Serve cached HTML using the current request's headers.
      *
      * @param array<mixed,mixed> $cached  Payload stored by capturePageOutput().
      */
-    private static function serveCachedPage(array $cached): void
+    private static function serveCachedPage(array $cached): bool
     {
-        self::$servingHit = true;
-
-        if (self::$bufferLevel !== null && ob_get_level() >= self::$bufferLevel) {
-            while (ob_get_level() > self::$bufferLevel) {
-                ob_end_clean();
-            }
-            ob_end_clean();
-            self::$bufferLevel = null;
+        $level = self::$bufferLevel;
+        if ($level === null || ob_get_level() < $level) {
+            return false;
         }
-
+        // Leave the entire stack intact when a plugin owns a non-removable buffer.
+        $buffers = array_slice(ob_get_status(true), $level - 1);
+        if (($buffers[0]['name'] ?? '') !== self::class . '::capturePageOutput') {
+            return false;
+        }
+        foreach ($buffers as $buffer) {
+            if (($buffer['flags'] & PHP_OUTPUT_HANDLER_REMOVABLE) === 0) {
+                return false;
+            }
+        }
+        while (ob_get_level() >= $level) {
+            if (!ob_end_clean()) {
+                return false;
+            }
+        }
+        self::$servingHit = true;
+        self::$bufferLevel = null;
+        // Keep any policy or metadata already emitted by this request.
+        $current = [];
+        foreach (headers_list() as $line) {
+            $current[strtolower(explode(':', $line, 2)[0])] = true;
+        }
+        foreach (self::contentHeaders(is_array($cached['headers'] ?? null) ? $cached['headers'] : []) as $line) {
+            if (!isset($current[strtolower(explode(':', $line, 2)[0])])) {
+                header($line, false);
+            }
+        }
         StarResponseController::hit();
         self::sendCacheTags();
         $html = $cached['html'] ?? '';
         echo is_string($html) ? $html : '';
+        return true;
     }
 
     // -------------------------------------------------------------------------
@@ -281,9 +340,9 @@ class StarPageCache
 
         // A runtime-only fallback cannot invalidate the disconnected persistent cache.
         if (
-            (defined('WP_REDIS_HOST') || defined('WP_REDIS_PORT'))
+            (defined('WP_REDIS_HOST') || defined('WP_REDIS_PORT') || extension_loaded('redis'))
             && StarCacheAdapter::getBackend() === StarCacheAdapter::BACKEND_WP
-            && !wp_using_ext_object_cache()
+            && StarCacheAdapter::getBackendCapabilities()['wp_object_cache_mode'] === 'runtime'
         ) {
             $purged = false;
         }

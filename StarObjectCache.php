@@ -98,7 +98,8 @@ final class StarObjectCache extends \WP_Object_Cache
                     if ($lock !== false) {
                         fclose($lock);
                     }
-                    self::$generation = self::version(self::$prefix);
+                    error_log('[StarCache] Cannot lock outage marker. Keeping request-local storage.');
+                    return false;
                 }
             }
             self::$available = true;
@@ -449,10 +450,10 @@ final class StarObjectCache extends \WP_Object_Cache
 
     public function flushSite(): bool
     {
-        $result = parent::flush();
+        parent::flush();
         if (!self::$available) {
             self::markOffline();
-            return $result;
+            return false;
         }
         unset($this->local[self::$prefix . ':' . self::$generation . ':site:' . $this->site]);
         try {
@@ -466,11 +467,11 @@ final class StarObjectCache extends \WP_Object_Cache
 
     public function flush(): bool
     {
-        $result = parent::flush();
+        parent::flush();
         $this->local = [];
         if (!self::$available) {
             self::markOffline();
-            return $result;
+            return false;
         }
         try {
             self::$generation = self::version(self::$prefix, true);

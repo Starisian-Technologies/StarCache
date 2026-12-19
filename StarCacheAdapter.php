@@ -714,6 +714,9 @@ class StarCacheAdapter
 
     private static function detectWpObjectCacheMode(): string
     {
+        if (($GLOBALS['wp_object_cache'] ?? null) instanceof StarObjectCache && StarObjectCache::generation() === '') {
+            return 'runtime';
+        }
         if (function_exists('wp_using_ext_object_cache') && wp_using_ext_object_cache()) {
             return 'persistent';
         }

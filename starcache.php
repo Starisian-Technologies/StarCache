@@ -244,7 +244,7 @@ namespace StarCache {
         \WP_CLI::add_command('starcache flush', static function (): void {
             // Version bumps only — NOT a global cache flush (no thundering herd).
             $persistent = StarCacheAdapter::getBackend() !== StarCacheAdapter::BACKEND_WP
-                || wp_using_ext_object_cache();
+                || StarCacheAdapter::getBackendCapabilities()['wp_object_cache_mode'] === 'persistent';
             $bumped = StarVersionStore::bumpAll();
             $assets = StarAssetMinifier::flushAssets();
             $cache = $GLOBALS["wp_object_cache"] ?? null;

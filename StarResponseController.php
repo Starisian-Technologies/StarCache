@@ -262,6 +262,12 @@ class StarResponseController
                 }
                 $public = true;
             }
+            if (
+                str_starts_with(strtolower($header), 'vary:')
+                && !preg_match('/^vary: *(?:cookie, *)?accept-encoding *$/iD', $header)
+            ) {
+                return false;
+            }
             if (stripos($header, 'Content-Type:') === 0 && stripos($header, 'text/html') === false) {
                 return false;
             }
@@ -403,7 +409,7 @@ class StarResponseController
     {
         foreach (headers_list() as $header) {
             $lower = strtolower($header);
-            if (preg_match('/^(cache-control|expires|set-cookie):/', $lower)) {
+            if (preg_match('/^(cache-control|expires):/', $lower)) {
                 return true;
             }
         }
