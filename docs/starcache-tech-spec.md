@@ -283,3 +283,18 @@ this point and should be updated separately to mark the item complete.
   and the current codebase (v2.1.1). Status set to `review`; proposed to
   the spec registry for canonical promotion. Fixed `owner` handle and
   OQ numbering gap (`OQ-003`/`OQ-004` restored).
+
+### Optional WordPress object-cache.php
+
+WordPress loads this drop-in before the MU loader. It reuses the adapter's PhpRedis
+connection. WordPress supplies bulk operations through cache-compat.php. Blog keys
+follow switch_to_blog(). Custom global groups share the current network. Core user
+and network lookup groups span the installation, and WordPress includes the network
+ID in site-options keys. Nonpersistent groups stay in core's request-local cache.
+
+Group, site and installation flushes rotate namespace tokens without clearing other
+Redis applications. Zero TTL entries use a one-day retention bound for discarded
+generations. Explicit positive TTLs take precedence. If Redis is unreachable at
+startup, core handles requests locally. On reconnection the cache rotates the
+installation generation before reusing Redis. Check PHP logs for marker write
+failures and flush manually if the cache directory was unavailable.

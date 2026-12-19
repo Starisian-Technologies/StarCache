@@ -247,7 +247,9 @@ namespace StarCache {
                 || wp_using_ext_object_cache();
             $bumped = StarVersionStore::bumpAll();
             $assets = StarAssetMinifier::flushAssets();
-            if (!$persistent || !$bumped || !$assets) {
+            $cache = $GLOBALS["wp_object_cache"] ?? null;
+            $native = !$cache instanceof StarObjectCache || $cache->flushSite();
+            if (!$persistent || !$bumped || !$assets || !$native) {
                 \WP_CLI::error('StarCache flush incomplete. Check persistent cache and asset permissions.');
                 return;
             }

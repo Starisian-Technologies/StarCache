@@ -3,6 +3,8 @@
     <description>PSR-12 coding standards for StarCache</description>
 
     <!-- Check these files/directories -->
+    <file>StarObjectCache.php</file>
+    <file>object-cache.php</file>
     <file>StarCache.php</file>
     <file>StarCacheAdapter.php</file>
     <file>StarCacheContext.php</file>

@@ -1,6 +1,7 @@
 parameters:
     level: 9
     paths:
+        - StarObjectCache.php
         - StarCache.php
         - StarCacheAdapter.php
         - StarCacheContext.php

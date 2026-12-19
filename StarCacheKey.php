@@ -126,7 +126,8 @@ class StarCacheKey
 
     private static function namespaceSegment(): string
     {
-        return self::DEFAULT_NAMESPACE;
+        return self::DEFAULT_NAMESPACE . (class_exists(StarObjectCache::class, false)
+            ? StarObjectCache::generation() : '');
     }
 
     private static function blogSegment(): string
