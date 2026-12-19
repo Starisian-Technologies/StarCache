@@ -227,7 +227,7 @@ class StarResponseController
     /** Recheck policy at template selection and again after rendering. */
     public static function canSharePage(): bool
     {
-        if (headers_sent() || self::$hadUpstreamHeaders !== false || !self::isEligible()) {
+        if (headers_sent() || self::$hadUpstreamHeaders === true || !self::isEligible()) {
             return false;
         }
         $public = false;
