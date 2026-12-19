@@ -614,6 +614,44 @@ class UnitTests extends TestCase
         }
     }
 
+    public function testPageBypassMonitorsLateCookiesAfterUpstreamPolicy(): void
+    {
+        $level = ob_get_level();
+        $GLOBALS['_starcache_test_response_headers'] = ['Cache-Control: public, max-age=600'];
+        $GLOBALS['_starcache_test_template_filter'] = null;
+        ob_start();
+        try {
+            StarPageCache::startPageCache();
+            $filter = $GLOBALS['_starcache_test_template_filter'];
+            self::assertIsCallable($filter);
+
+            StarResponseController::apply();
+            self::assertSame(
+                ['Cache-Control: public, max-age=600', 'X-Cache: BYPASS'],
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertSame('template.php', $filter('template.php'));
+
+            $GLOBALS['_starcache_test_response_headers'][] = 'Set-Cookie: session=private';
+            echo 'rendered page output';
+            ob_end_flush();
+
+            self::assertContains(
+                'Cache-Control: no-store, no-cache, must-revalidate',
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+            self::assertSame([], array_filter(
+                array_keys($GLOBALS['_starcache_wpcache']),
+                static fn ($key): bool => str_starts_with($key, 'starcache_page:')
+            ));
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+        }
+    }
+
     public function testPageBypassRejectsPrivateAndIneligibleRequests(): void
     {
         foreach (['Set-Cookie: session=1', 'Cache-Control: private, max-age=600', 'request-cookie', 'post'] as $case) {
@@ -1742,6 +1780,33 @@ class UnitTests extends TestCase
         $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, new FakeRedisConnection());
         StarPageCache::purgeOnSave(42, $post);
         self::assertContains('starcache_after_purge', $GLOBALS['_starcache_test_actions']);
+    }
+
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testRuntimeFallbackDoesNotReportPurgeWhenMemcacheIsConfigured(): void
+    {
+        define('MEMCACHE_SERVER_PORT', 11211);
+        $this->resetAdapterToWpFallback();
+        $post = new \WP_Post(42);
+        $log = tempnam(sys_get_temp_dir(), 'starcache-');
+        self::assertIsString($log);
+        $previousLog = ini_set('error_log', $log);
+        try {
+            StarPageCache::purgeOnSave(42, $post);
+
+            self::assertSame('runtime', StarCacheAdapter::getBackendCapabilities()['wp_object_cache_mode']);
+            self::assertNotContains('starcache_after_purge', $GLOBALS['_starcache_test_actions']);
+            self::assertStringContainsString(
+                'Post invalidation incomplete for post 42',
+                (string) file_get_contents($log)
+            );
+        } finally {
+            if ($previousLog !== false) {
+                ini_set('error_log', $previousLog);
+            }
+            unlink($log);
+        }
     }
 
     public function testFailedRememberWriteReturnsComputedValueAndLogsWithoutPayload(): void

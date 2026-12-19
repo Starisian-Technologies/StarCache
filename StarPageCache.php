@@ -87,7 +87,6 @@ class StarPageCache
 
         if (StarResponseController::upstreamHeadersExist()) {
             StarResponseController::bypassPreservingUpstream();
-            return;
         }
 
         // Keep buffering at init, but allow routing and access checks to finish
@@ -339,8 +338,17 @@ class StarPageCache
         $purged = $pages > 0 && $objects > 0;
 
         // A runtime-only fallback cannot invalidate the disconnected persistent cache.
+        $hasPersistentBackend = defined('WP_REDIS_HOST')
+            || defined('WP_REDIS_PORT')
+            || extension_loaded('redis')
+            || class_exists('\Predis\Client')
+            || defined('MEMCACHED_SERVERS')
+            || extension_loaded('memcached')
+            || defined('MEMCACHE_SERVER_HOST')
+            || defined('MEMCACHE_SERVER_PORT')
+            || extension_loaded('memcache');
         if (
-            (defined('WP_REDIS_HOST') || defined('WP_REDIS_PORT') || extension_loaded('redis'))
+            $hasPersistentBackend
             && StarCacheAdapter::getBackend() === StarCacheAdapter::BACKEND_WP
             && StarCacheAdapter::getBackendCapabilities()['wp_object_cache_mode'] === 'runtime'
         ) {
