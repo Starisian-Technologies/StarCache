@@ -103,7 +103,8 @@ Given a normal WordPress request, the following hook order MUST hold:
 (see Current state).
 
 Buffering starts at init. Hits wait until template selection so routing and
-access checks can run. Cookie and credential requests bypass sharing. Storage
+access checks can run; buffered output is discarded before replaying a hit.
+Cookie and credential requests bypass sharing. Storage
 requires a successful HTML response with public policy after rendering.
 Eligible responses with an upstream `Cache-Control` or `Expires` policy bypass
 page storage without changing that policy; private or ineligible requests

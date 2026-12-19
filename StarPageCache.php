@@ -64,6 +64,10 @@ class StarPageCache
     /** @var string|null Cache key for the page currently being buffered. */
     private static ?string $currentPageKey = null;
 
+    private static ?int $bufferLevel = null;
+
+    private static bool $servingHit = false;
+
     // -------------------------------------------------------------------------
     // Full-page cache
     // -------------------------------------------------------------------------
@@ -89,7 +93,9 @@ class StarPageCache
         // Keep buffering at init, but allow routing and access checks to finish
         // before a hit can terminate WordPress. REST and redirects never select a template.
         $key = self::buildPageKey();
-        ob_start([self::class, 'capturePageOutput']);
+        if (ob_start([self::class, 'capturePageOutput'])) {
+            self::$bufferLevel = ob_get_level();
+        }
         add_filter('template_include', static function (string $template) use ($key): string {
             if (!StarResponseController::canSharePage()) {
                 if (!StarResponseController::isEligible() || StarResponseController::hasPrivateResponseHeaders()) {
@@ -118,11 +124,15 @@ class StarPageCache
      * responsibility, which runs on the 'send_headers' / 'wp' action.
      *
      * @param string $html  The complete page HTML.
+     * @param int    $phase Output handler phase.
      * @return string       The same HTML (unmodified).
      */
-    public static function capturePageOutput(string $html): string
+    public static function capturePageOutput(string $html, int $phase): string
     {
-        if (self::$currentPageKey === null || strlen(trim($html)) < 10) {
+        if (
+            self::$servingHit || ($phase & PHP_OUTPUT_HANDLER_CLEAN) !== 0
+            || self::$currentPageKey === null || strlen(trim($html)) < 10
+        ) {
             return $html;
         }
 
@@ -153,6 +163,16 @@ class StarPageCache
      */
     private static function serveCachedPage(array $cached): void
     {
+        self::$servingHit = true;
+
+        if (self::$bufferLevel !== null && ob_get_level() >= self::$bufferLevel) {
+            while (ob_get_level() > self::$bufferLevel) {
+                ob_end_clean();
+            }
+            ob_end_clean();
+            self::$bufferLevel = null;
+        }
+
         StarResponseController::hit();
         self::sendCacheTags();
         $html = $cached['html'] ?? '';

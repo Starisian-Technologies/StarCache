@@ -474,6 +474,90 @@ class UnitTests extends TestCase
         $this->assertFalse(StarResponseController::isEligible());
     }
 
+    public function testPageCacheDiscardsOwnedBuffersBeforeServingHit(): void
+    {
+        $level = ob_get_level();
+        $status = http_response_code(200);
+        ob_start();
+        try {
+            echo 'parent:';
+            StarPageCache::startPageCache();
+            echo 'prefix:';
+            StarResponseController::apply();
+            self::assertTrue(StarResponseController::canSharePage());
+            $filter = $GLOBALS['_starcache_test_template_filter'];
+            self::assertIsCallable($filter);
+            self::assertSame('template.php', $filter('template.php'));
+            echo 'template content';
+            ob_end_flush();
+
+            self::assertSame('parent:prefix:template content', ob_get_contents());
+            $pageEntries = array_filter(
+                $GLOBALS['_starcache_wpcache'],
+                static fn ($key): bool => str_starts_with($key, 'starcache_page:'),
+                ARRAY_FILTER_USE_KEY
+            );
+            self::assertCount(1, $pageEntries);
+            $cached = reset($pageEntries);
+            self::assertSame('prefix:template content', $cached['html']);
+
+            ob_clean();
+            echo 'parent:';
+            StarResponseController::reset();
+            $GLOBALS['_starcache_test_response_headers'] = [];
+            StarPageCache::startPageCache();
+            echo 'prefix:';
+            ob_start();
+            echo 'nested:';
+            StarResponseController::apply();
+            $serve = new \ReflectionMethod(StarPageCache::class, 'serveCachedPage');
+            $serve->invoke(null, $cached);
+
+            self::assertSame($level + 1, ob_get_level());
+            self::assertSame('parent:prefix:template content', ob_get_contents());
+            self::assertSame($pageEntries, array_intersect_key($GLOBALS['_starcache_wpcache'], $pageEntries));
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+            (new \ReflectionProperty(StarPageCache::class, 'currentPageKey'))->setValue(null, null);
+            (new \ReflectionProperty(StarPageCache::class, 'bufferLevel'))->setValue(null, null);
+            (new \ReflectionProperty(StarPageCache::class, 'servingHit'))->setValue(null, false);
+            if (is_int($status)) {
+                http_response_code($status);
+            }
+        }
+    }
+
+    public function testPageCacheDoesNotStoreCleanedBuffer(): void
+    {
+        $level = ob_get_level();
+        $status = http_response_code(200);
+        try {
+            StarPageCache::startPageCache();
+            StarResponseController::apply();
+            self::assertTrue(StarResponseController::canSharePage());
+            $filter = $GLOBALS['_starcache_test_template_filter'];
+            self::assertIsCallable($filter);
+            self::assertSame('template.php', $filter('template.php'));
+            echo 'discarded page output';
+            ob_end_clean();
+            self::assertSame([], array_filter(
+                array_keys($GLOBALS['_starcache_wpcache']),
+                static fn ($key): bool => str_starts_with($key, 'starcache_page:')
+            ));
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+            (new \ReflectionProperty(StarPageCache::class, 'currentPageKey'))->setValue(null, null);
+            (new \ReflectionProperty(StarPageCache::class, 'bufferLevel'))->setValue(null, null);
+            if (is_int($status)) {
+                http_response_code($status);
+            }
+        }
+    }
+
     public function testPageBypassPreservesUpstreamPoliciesAtBothGates(): void
     {
         foreach (['Cache-Control: public, max-age=600', 'Expires: Wed, 21 Oct 2037 07:28:00 GMT'] as $policy) {
