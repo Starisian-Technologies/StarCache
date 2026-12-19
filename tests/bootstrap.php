@@ -210,6 +210,9 @@ if (!function_exists('add_action')) {
 if (!function_exists('add_filter')) {
     function add_filter(string $tag, $callback, int $priority = 10, int $acceptedArgs = 1): bool
     {
+        if ($tag === 'template_include') {
+            $GLOBALS['_starcache_test_template_filter'] = $callback;
+        }
         return true;
     }
 }

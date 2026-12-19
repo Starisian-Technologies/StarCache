@@ -169,6 +169,7 @@ class UnitTests extends TestCase
         $GLOBALS['_starcache_wpcache'] = [];
         $GLOBALS['_starcache_transients'] = [];
         $GLOBALS['_starcache_test_response_headers'] = [];
+        $GLOBALS['_starcache_test_template_filter'] = null;
         $this->resetAdapterToWpFallback();
     }
 
@@ -470,6 +471,109 @@ class UnitTests extends TestCase
     {
         $_SERVER['REQUEST_METHOD'] = 'POST';
         $this->assertFalse(StarResponseController::isEligible());
+    }
+
+    public function testPageBypassPreservesUpstreamPoliciesAtBothGates(): void
+    {
+        foreach (['Cache-Control: public, max-age=600', 'Expires: Wed, 21 Oct 2037 07:28:00 GMT'] as $policy) {
+            foreach ([true, false] as $early) {
+                StarResponseController::reset();
+                $GLOBALS['_starcache_test_response_headers'] = $early ? [$policy] : [];
+                $GLOBALS['_starcache_test_template_filter'] = null;
+                $level = ob_get_level();
+                try {
+                    StarPageCache::startPageCache();
+                    if (!$early) {
+                        $GLOBALS['_starcache_test_response_headers'][] = $policy;
+                    }
+                    StarResponseController::apply();
+                    if (!$early) {
+                        $filter = $GLOBALS['_starcache_test_template_filter'];
+                        self::assertIsCallable($filter);
+                        self::assertSame('template.php', $filter('template.php'));
+                    }
+                    self::assertSame([$policy, 'X-Cache: BYPASS'], $GLOBALS['_starcache_test_response_headers']);
+                    self::assertSame([], $GLOBALS['_starcache_wpcache']);
+                } finally {
+                    while (ob_get_level() > $level) {
+                        ob_end_clean();
+                    }
+                }
+            }
+        }
+    }
+
+    public function testPageBypassRejectsPrivateAndIneligibleRequests(): void
+    {
+        foreach (['Set-Cookie: session=1', 'Cache-Control: private, max-age=600', 'request-cookie', 'post'] as $case) {
+            foreach ([true, false] as $early) {
+                StarResponseController::reset();
+                $GLOBALS['_starcache_test_response_headers'] = $early ? ['Cache-Control: public, max-age=600'] : [];
+                $GLOBALS['_starcache_test_template_filter'] = null;
+                $level = ob_get_level();
+                $reject = static function () use ($case): void {
+                    if ($case === 'request-cookie') {
+                        $_SERVER['HTTP_COOKIE'] = 'session=1';
+                    } elseif ($case === 'post') {
+                        $_SERVER['REQUEST_METHOD'] = 'POST';
+                    } else {
+                        $GLOBALS['_starcache_test_response_headers'][] = $case;
+                    }
+                };
+                try {
+                    if ($early) {
+                        $reject();
+                    }
+                    StarPageCache::startPageCache();
+                    if (!$early) {
+                        $GLOBALS['_starcache_test_response_headers'][] = 'Cache-Control: public, max-age=600';
+                        $reject();
+                    }
+                    StarResponseController::apply();
+                    if (!$early && is_callable($GLOBALS['_starcache_test_template_filter'])) {
+                        ($GLOBALS['_starcache_test_template_filter'])('template.php');
+                    }
+                    self::assertContains(
+                        'Cache-Control: no-store, no-cache, must-revalidate',
+                        $GLOBALS['_starcache_test_response_headers']
+                    );
+                    self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+                    self::assertNotContains(
+                        'Cache-Control: public, max-age=600',
+                        $GLOBALS['_starcache_test_response_headers']
+                    );
+                } finally {
+                    unset($_SERVER['HTTP_COOKIE']);
+                    $_SERVER['REQUEST_METHOD'] = 'GET';
+                    while (ob_get_level() > $level) {
+                        ob_end_clean();
+                    }
+                }
+            }
+        }
+    }
+
+    public function testPageBypassRejectsPrivateHeadersAfterApply(): void
+    {
+        $level = ob_get_level();
+        try {
+            StarPageCache::startPageCache();
+            $GLOBALS['_starcache_test_response_headers'][] = 'Cache-Control: public, max-age=600';
+            StarResponseController::apply();
+            $GLOBALS['_starcache_test_response_headers'][] = 'Set-Cookie: session=1';
+            $filter = $GLOBALS['_starcache_test_template_filter'];
+            self::assertIsCallable($filter);
+            self::assertSame('template.php', $filter('template.php'));
+            self::assertContains(
+                'Cache-Control: no-store, no-cache, must-revalidate',
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+        }
     }
 
     public function testPrivateRequestsCannotUseSharedHtml(): void

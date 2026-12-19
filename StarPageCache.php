@@ -76,8 +76,13 @@ class StarPageCache
      */
     public static function startPageCache(): void
     {
-        if (!StarResponseController::isEligible() || StarResponseController::upstreamHeadersExist()) {
+        if (!StarResponseController::isEligible() || StarResponseController::hasPrivateResponseHeaders()) {
             StarResponseController::bypassRequest();
+            return;
+        }
+
+        if (StarResponseController::upstreamHeadersExist()) {
+            StarResponseController::bypassPreservingUpstream();
             return;
         }
 
@@ -87,7 +92,13 @@ class StarPageCache
         ob_start([self::class, 'capturePageOutput']);
         add_filter('template_include', static function (string $template) use ($key): string {
             if (!StarResponseController::canSharePage()) {
-                StarResponseController::doNotCache();
+                if (!StarResponseController::isEligible() || StarResponseController::hasPrivateResponseHeaders()) {
+                    StarResponseController::bypassRequest();
+                } elseif (StarResponseController::hadUpstreamHeadersBeforeApply()) {
+                    StarResponseController::bypassPreservingUpstream();
+                } else {
+                    StarResponseController::doNotCache();
+                }
                 return $template;
             }
             $cached = StarCacheAdapter::get($key, self::GROUP_PAGE);

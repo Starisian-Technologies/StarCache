@@ -20,9 +20,8 @@ if (!defined('ABSPATH')) {
  * 1. Authenticated user  → no-cache (hard rule, no exceptions)
  * 2. Method is not GET or HEAD → no-cache
  * 3. DONOTCACHEPAGE defined and truthy → no-cache
- * 4. Cache-Control or Expires header already present → do nothing
- *    (respects upstream decisions made by plugins, WooCommerce, REST API, etc.)
- * 5. starcache_bypass_page_cache filter returns true → no-cache
+ * 4. Other ineligible or private requests → no-cache
+ * 5. Cache-Control or Expires already present → bypass storage, preserve policy
  * 6. Otherwise → apply the configured public-cache policy
  *
  * Default policy
@@ -68,6 +67,10 @@ class StarResponseController
      */
     private static ?bool $hadUpstreamHeaders = null;
 
+    private static bool $bypassRequested = false;
+
+    private static bool $preserveUpstreamHeaders = false;
+
     // -------------------------------------------------------------------------
     // Public API
     // -------------------------------------------------------------------------
@@ -98,34 +101,18 @@ class StarResponseController
 
         self::$applied = true;
 
-        // Gate 1: authenticated users are NEVER served cached content
-        if (function_exists('is_user_logged_in') && is_user_logged_in()) {
+        // Private or ineligible requests must not retain a public upstream policy.
+        if (
+            (self::$bypassRequested && !self::$preserveUpstreamHeaders)
+            || !self::isEligible()
+            || self::hasPrivateResponseHeaders()
+        ) {
             self::sendNoCache();
             return;
         }
 
-        // Gate 2: only GET and HEAD are cacheable
-        $method = self::requestMethod();
-        if ($method !== 'GET' && $method !== 'HEAD') {
-            self::sendNoCache();
-            return;
-        }
-
-        // Gate 3: explicit no-cache flag
-        if (defined('DONOTCACHEPAGE') && DONOTCACHEPAGE) {
-            self::sendNoCache();
-            return;
-        }
-
-        // Gate 4: respect upstream headers – if Cache-Control or Expires are
-        // already set by another plugin / framework, do not override them
-        if (self::upstreamHeadersExist()) {
-            return;
-        }
-
-        // Gate 5: plugin/theme opt-out
-        if (!self::isEligible()) {
-            self::sendNoCache();
+        if (self::$preserveUpstreamHeaders || self::$hadUpstreamHeaders) {
+            self::bypassPreservingUpstream();
             return;
         }
 
@@ -133,12 +120,22 @@ class StarResponseController
         self::sendPublicCacheHeaders();
     }
 
-    /** Non-document writes belong to the endpoint, including its response policy. */
+    /** Reject shared caching for a private or ineligible request. */
     public static function bypassRequest(): void
     {
-        if (self::requestMethod() === 'GET' || self::requestMethod() === 'HEAD') {
-            self::doNotCache();
-        } elseif (!headers_sent()) {
+        self::$bypassRequested = true;
+        self::$preserveUpstreamHeaders = false;
+        if (self::$applied && !headers_sent()) {
+            self::sendNoCache();
+        }
+    }
+
+    /** Bypass page storage without changing an upstream cache policy. */
+    public static function bypassPreservingUpstream(): void
+    {
+        self::$bypassRequested = true;
+        self::$preserveUpstreamHeaders = true;
+        if (self::$applied && !headers_sent()) {
             header('X-Cache: BYPASS');
         }
     }
@@ -305,6 +302,8 @@ class StarResponseController
     {
         self::$applied = false;
         self::$hadUpstreamHeaders = null;
+        self::$bypassRequested = false;
+        self::$preserveUpstreamHeaders = false;
     }
 
     // -------------------------------------------------------------------------

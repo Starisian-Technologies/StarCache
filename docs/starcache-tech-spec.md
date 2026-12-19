@@ -105,6 +105,9 @@ Given a normal WordPress request, the following hook order MUST hold:
 Buffering starts at init. Hits wait until template selection so routing and
 access checks can run. Cookie and credential requests bypass sharing. Storage
 requires a successful HTML response with public policy after rendering.
+Eligible responses with an upstream `Cache-Control` or `Expires` policy bypass
+page storage without changing that policy; private or ineligible requests
+receive a no-store policy instead.
 Fragment reads and writes also bypass the shared cache when the current
 response has a `Set-Cookie` header or a `Cache-Control` directive of `private`,
 `no-store`, or `no-cache`; the response headers are checked on each operation.
