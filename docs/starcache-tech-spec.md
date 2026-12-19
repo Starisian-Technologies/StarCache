@@ -210,6 +210,8 @@ Dev-only: `phpunit/phpunit ^10.0`, `squizlabs/php_codesniffer ^3.9`,
 - Authenticated requests MUST NOT receive cached responses
   (`StarCacheContext::shouldBypass()`); the auth dimension is excluded
   from the context hash so it can never leak into a cache key.
+- Fragment keys use the `fragment-v2|` namespace, leaving pre-upgrade
+  `fragment|` entries unreachable to shared-cache reads.
 - Global backend flush (`StarCacheAdapter::flush()`) is disabled by
   default; requires `STARCACHE_ALLOW_DANGEROUS_FLUSH` to enable, and is
   documented as dev/test tooling only, never a production invalidation

@@ -428,7 +428,7 @@ class StarPageCache
      */
     private static function buildFragmentKey(string $name): string
     {
-        return StarCacheKey::build('fragment|' . $name, null, StarVersionStore::GROUP_OBJECTS);
+        return StarCacheKey::build('fragment-v2|' . $name, null, StarVersionStore::GROUP_OBJECTS);
     }
 
     // -------------------------------------------------------------------------

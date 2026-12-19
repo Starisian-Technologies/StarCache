@@ -484,6 +484,50 @@ class UnitTests extends TestCase
         }
     }
 
+    public function testLegacyFragmentsAreNotServedAfterNamespaceRotation(): void
+    {
+        foreach ([1, 2] as $blogId) {
+            $GLOBALS['_starcache_test_blog_id'] = $blogId;
+            $legacyKey = StarCacheKey::build('fragment|title', null, StarVersionStore::GROUP_OBJECTS);
+            $currentKey = StarCacheKey::build('fragment-v2|title', null, StarVersionStore::GROUP_OBJECTS);
+            self::assertTrue(StarCacheAdapter::set($legacyKey, 'personal', 300, 'starcache_frag'));
+
+            $level = ob_get_level();
+            ob_start();
+            try {
+                $hit = StarPageCache::getFragment('title');
+                if (!$hit) {
+                    echo 'public';
+                    StarPageCache::saveFragment('title');
+                }
+                $output = ob_get_contents();
+            } finally {
+                while (ob_get_level() > $level) {
+                    ob_end_clean();
+                }
+            }
+            self::assertFalse($hit);
+            self::assertSame('public', $output);
+            self::assertSame('public', StarCacheAdapter::get($currentKey, 'starcache_frag'));
+
+            ob_start();
+            try {
+                $hit = StarPageCache::getFragment('title');
+                $output = ob_get_contents();
+            } finally {
+                while (ob_get_level() > $level) {
+                    ob_end_clean();
+                }
+            }
+            self::assertTrue($hit);
+            self::assertSame('public', $output);
+            StarPageCache::deleteFragment('title');
+            self::assertFalse(StarCacheAdapter::get($currentKey, 'starcache_frag'));
+            self::assertSame('personal', StarCacheAdapter::get($legacyKey, 'starcache_frag'));
+        }
+        self::assertSame(0, $GLOBALS['_starcache_wp_cache_flush_calls']);
+    }
+
     public function testPrivateFragmentCannotReplaceAnonymousFragment(): void
     {
         ob_start();
