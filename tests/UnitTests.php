@@ -1407,6 +1407,44 @@ class UnitTests extends TestCase
         self::assertFileExists($marker . '.lock');
     }
 
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testNativeFallbackMutationsReassertOutageMarker(): void
+    {
+        require_once dirname(__DIR__) . '/phpstan-bootstrap.php';
+        $marker = WP_CONTENT_DIR . '/cache/.starcache-offline';
+        if (is_file($marker)) {
+            self::markTestSkipped('An outage marker already exists.');
+        }
+        if (!is_dir(dirname($marker))) {
+            mkdir(dirname($marker), 0755, true);
+        }
+
+        StarObjectCache::markUnavailable();
+        $cache = new StarObjectCache();
+        $mutations = [
+            static fn () => $cache->set('key', 'value'),
+            static fn () => $cache->add('key', 'value'),
+            static fn () => $cache->replace('key', 'value'),
+            static fn () => $cache->delete('key'),
+            static fn () => $cache->incr('key'),
+            static fn () => $cache->decr('key'),
+            static fn () => $cache->flush(),
+            static fn () => $cache->flushSite(),
+            static fn () => $cache->flush_group('group'),
+        ];
+
+        try {
+            foreach ($mutations as $mutate) {
+                @unlink($marker);
+                $mutate();
+                self::assertFileExists($marker);
+            }
+        } finally {
+            @unlink($marker);
+        }
+    }
+
     public function testAdapterAddStoresOnlyWhenAbsentInWpFallback(): void
     {
         $this->assertTrue(StarCacheAdapter::add('adapter_add', 'first', 30, 'group'));

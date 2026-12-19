@@ -310,6 +310,8 @@ generations. Explicit positive TTLs take precedence. If Redis is unreachable at
 startup, core handles requests locally. On reconnection, recovery workers serialize
 the installation generation rotation using a persistent lock file beside the outage
 marker. If the lock cannot be acquired, they reuse the current generation without
+rotation. Mutations made by either startup or runtime local fallback reassert the
+marker under that same lock, so overlapping offline edits trigger another generation
 rotation. Ensure PHP-FPM and WP-CLI can write to the cache directory and lock file;
 flush manually after recovery if locking or marker writes failed. Check PHP logs
 for marker write failures.

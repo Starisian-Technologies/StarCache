@@ -118,4 +118,9 @@ if (StarCacheAdapter::getConnection() instanceof Redis && StarObjectCache::prepa
     }
 } elseif (extension_loaded('redis') || defined('WP_REDIS_HOST') || defined('WP_REDIS_PORT')) {
     StarObjectCache::markUnavailable();
+
+    function wp_cache_init()
+    {
+        $GLOBALS['wp_object_cache'] = new StarObjectCache();
+    }
 }

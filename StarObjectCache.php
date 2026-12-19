@@ -41,7 +41,31 @@ final class StarObjectCache extends \WP_Object_Cache
         if (!is_dir(dirname($path))) {
             @mkdir(dirname($path), 0755, true);
         }
-        if (!@touch($path)) {
+        self::markOffline();
+    }
+
+    public static function markOffline(): void
+    {
+        $marker = self::marker();
+        $lockHandle = @fopen($marker . '.lock', 'c');
+
+        if ($lockHandle !== false && flock($lockHandle, LOCK_EX)) {
+            try {
+                if (!@touch($marker)) {
+                    error_log('[StarCache] Cannot mark outage. Flush caches manually on recovery.');
+                }
+            } finally {
+                flock($lockHandle, LOCK_UN);
+                fclose($lockHandle);
+            }
+            return;
+        }
+
+        if ($lockHandle !== false) {
+            fclose($lockHandle);
+        }
+
+        if (!@touch($marker)) {
             error_log('[StarCache] Cannot mark outage. Flush caches manually on recovery.');
         }
     }
@@ -273,11 +297,15 @@ final class StarObjectCache extends \WP_Object_Cache
             return false;
         }
         if (!$this->persistent($group)) {
-            return match ($op) {
+            $result = match ($op) {
                 'add' => parent::add($key, $data, $group, $expire),
                 'replace' => parent::replace($key, $data, $group, $expire),
                 default => parent::set($key, $data, $group, $expire),
             };
+            if (!self::$available) {
+                self::markOffline();
+            }
+            return $result;
         }
         unset($this->local[$this->scope($group)][$group][$key]);
         // Bound unreachable entries after a version rotation. Explicit TTLs take precedence.
@@ -312,7 +340,11 @@ final class StarObjectCache extends \WP_Object_Cache
             return false;
         }
         if (!$this->persistent($group)) {
-            return parent::delete($key, $group);
+            $result = parent::delete($key, $group);
+            if (!self::$available) {
+                self::markOffline();
+            }
+            return $result;
         }
         unset($this->local[$this->scope($group)][$group][$key]);
         try {
@@ -350,7 +382,13 @@ final class StarObjectCache extends \WP_Object_Cache
             return false;
         }
         if (!$this->persistent($group)) {
-            return $offset < 0 ? parent::decr($key, -$offset, $group) : parent::incr($key, $offset, $group);
+            $result = $offset < 0
+                ? parent::decr($key, -$offset, $group)
+                : parent::incr($key, $offset, $group);
+            if (!self::$available) {
+                self::markOffline();
+            }
+            return $result;
         }
         unset($this->local[$this->scope($group)][$group][$key]);
         try {
@@ -394,6 +432,9 @@ final class StarObjectCache extends \WP_Object_Cache
         $group = $group ?: 'default';
         parent::flush_group($group);
         if (!$this->persistent($group)) {
+            if (!self::$available) {
+                self::markOffline();
+            }
             return self::$available;
         }
         unset($this->local[$this->scope($group)][$group]);
@@ -408,7 +449,11 @@ final class StarObjectCache extends \WP_Object_Cache
 
     public function flushSite(): bool
     {
-        parent::flush();
+        $result = parent::flush();
+        if (!self::$available) {
+            self::markOffline();
+            return $result;
+        }
         unset($this->local[self::$prefix . ':' . self::$generation . ':site:' . $this->site]);
         try {
             self::version(self::$prefix . ':' . self::$generation . ':site:' . $this->site, true);
@@ -421,8 +466,12 @@ final class StarObjectCache extends \WP_Object_Cache
 
     public function flush(): bool
     {
-        parent::flush();
+        $result = parent::flush();
         $this->local = [];
+        if (!self::$available) {
+            self::markOffline();
+            return $result;
+        }
         try {
             self::$generation = self::version(self::$prefix, true);
             return true;
