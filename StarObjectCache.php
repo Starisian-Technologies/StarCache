@@ -52,11 +52,30 @@ final class StarObjectCache extends \WP_Object_Cache
         $salt = defined('WP_CACHE_KEY_SALT') ? WP_CACHE_KEY_SALT : '';
         self::$prefix = 'scwp:' . hash('sha256', DB_NAME . ':' . $table_prefix . ':' . $salt);
         try {
-            $offline = is_file(self::marker());
-            self::$generation = self::version(self::$prefix, $offline);
-            if ($offline && !@unlink(self::marker()) && is_file(self::marker())) {
-                error_log('[StarCache] Cannot clear object cache outage marker.');
-                return false;
+            $marker = self::marker();
+            if (!is_file($marker)) {
+                self::$generation = self::version(self::$prefix);
+            } else {
+                $lock = @fopen($marker . '.lock', 'c');
+                if ($lock !== false && flock($lock, LOCK_EX)) {
+                    try {
+                        clearstatcache(true, $marker);
+                        $offline = is_file($marker);
+                        self::$generation = self::version(self::$prefix, $offline);
+                        if ($offline && !@unlink($marker) && is_file($marker)) {
+                            error_log('[StarCache] Cannot clear object cache outage marker.');
+                            return false;
+                        }
+                    } finally {
+                        flock($lock, LOCK_UN);
+                        fclose($lock);
+                    }
+                } else {
+                    if ($lock !== false) {
+                        fclose($lock);
+                    }
+                    self::$generation = self::version(self::$prefix);
+                }
             }
             self::$available = true;
             return true;

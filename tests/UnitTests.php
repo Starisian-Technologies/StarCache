@@ -1335,6 +1335,78 @@ class UnitTests extends TestCase
         self::assertSame('network-one', $cache->get('key', 'custom'));
     }
 
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testNativeRecoveryWaitsAndReusesCommittedGeneration(): void
+    {
+        if (!function_exists('pcntl_fork') || !function_exists('stream_socket_pair')) {
+            self::markTestSkipped('Process control and socket pairs are required.');
+        }
+        require_once dirname(__DIR__) . '/phpstan-bootstrap.php';
+        $marker = WP_CONTENT_DIR . '/cache/.starcache-offline';
+        if (is_file($marker)) {
+            self::markTestSkipped('An outage marker already exists.');
+        }
+        if (!is_dir(dirname($marker))) {
+            mkdir(dirname($marker), 0755, true);
+        }
+        $lock = fopen($marker . '.lock', 'c');
+        self::assertIsResource($lock);
+        if (!flock($lock, LOCK_EX | LOCK_NB)) {
+            fclose($lock);
+            self::markTestSkipped('The recovery lock is already in use.');
+        }
+        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        self::assertIsArray($sockets);
+        $redis = new FakeRedisConnection();
+        $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, $redis);
+        $GLOBALS['table_prefix'] = 'wp_';
+        $salt = defined('WP_CACHE_KEY_SALT') ? WP_CACHE_KEY_SALT : '';
+        $prefix = 'scwp:' . hash('sha256', DB_NAME . ':wp_:' . $salt);
+        $redis->set($prefix, 'committed-generation');
+        $pid = pcntl_fork();
+        self::assertNotSame(-1, $pid);
+        if ($pid === 0) {
+            fclose($sockets[0]);
+            fclose($lock);
+            $healthy = StarObjectCache::prepare() ? StarObjectCache::generation() : 'failed';
+            fwrite($sockets[1], $healthy . "\n");
+            fgets($sockets[1]);
+            $result = StarObjectCache::prepare() ? StarObjectCache::generation() : 'failed';
+            fwrite($sockets[1], $result . "\n");
+            fclose($sockets[1]);
+            exit(0);
+        }
+        fclose($sockets[1]);
+        try {
+            stream_set_timeout($sockets[0], 5);
+            self::assertSame("committed-generation\n", fgets($sockets[0]));
+            touch($marker);
+            fwrite($sockets[0], "recover\n");
+            $read = [$sockets[0]];
+            $write = null;
+            $except = null;
+            self::assertSame(0, stream_select($read, $write, $except, 0, 300000));
+            unlink($marker);
+            flock($lock, LOCK_UN);
+            self::assertSame("committed-generation\n", fgets($sockets[0]));
+        } finally {
+            @unlink($marker);
+            flock($lock, LOCK_UN);
+            fclose($lock);
+            fclose($sockets[0]);
+            pcntl_waitpid($pid, $status);
+        }
+        touch($marker);
+        self::assertTrue(StarObjectCache::prepare());
+        $generation = StarObjectCache::generation();
+        self::assertNotSame('committed-generation', $generation);
+        self::assertFileDoesNotExist($marker);
+        self::assertTrue(StarObjectCache::prepare());
+        self::assertSame($generation, StarObjectCache::generation());
+        self::assertFileExists($marker . '.lock');
+    }
+
     public function testAdapterAddStoresOnlyWhenAbsentInWpFallback(): void
     {
         $this->assertTrue(StarCacheAdapter::add('adapter_add', 'first', 30, 'group'));
