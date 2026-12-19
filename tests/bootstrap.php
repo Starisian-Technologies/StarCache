@@ -233,7 +233,7 @@ if (!function_exists('home_url')) {
 }
 
 if (!function_exists('site_url')) {
-    function site_url(string $path = '', string $scheme = null): string
+    function site_url(string $path = '', ?string $scheme = null): string
     {
         return 'http://localhost' . $path;
     }

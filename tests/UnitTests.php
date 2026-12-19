@@ -470,6 +470,42 @@ class UnitTests extends TestCase
         $this->assertFalse(StarResponseController::isEligible());
     }
 
+    public function testPrivateRequestsCannotUseSharedHtml(): void
+    {
+        foreach (['HTTP_COOKIE', 'HTTP_AUTHORIZATION', 'HTTP_X_WP_NONCE'] as $header) {
+            $_SERVER[$header] = 'private';
+            try {
+                self::assertFalse(StarResponseController::isEligible());
+            } finally {
+                unset($_SERVER[$header]);
+            }
+        }
+    }
+
+    public function testPrivateFragmentCannotReplaceAnonymousFragment(): void
+    {
+        ob_start();
+        self::assertFalse(StarPageCache::getFragment('title'));
+        echo 'public';
+        StarPageCache::saveFragment('title');
+        self::assertSame('public', ob_get_clean());
+
+        $_COOKIE['session'] = 'private';
+        try {
+            ob_start();
+            self::assertFalse(StarPageCache::getFragment('title'));
+            echo 'personal';
+            StarPageCache::saveFragment('title');
+            self::assertSame('personal', ob_get_clean());
+        } finally {
+            unset($_COOKIE['session']);
+        }
+
+        ob_start();
+        self::assertTrue(StarPageCache::getFragment('title'));
+        self::assertSame('public', ob_get_clean());
+    }
+
     public function testResponseControllerEligibleForHead(): void
     {
         $_SERVER['REQUEST_METHOD'] = 'HEAD';

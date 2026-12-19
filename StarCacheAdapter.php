@@ -519,15 +519,18 @@ class StarCacheAdapter
         $redis = new \Redis();
 
         if (!@$redis->connect($host, $port, 1.0)) {
+            self::logMessage('Redis connection failed.');
             return false;
         }
 
         if ($password && !$redis->auth($password)) {
+            self::logMessage('Redis authentication failed.');
             return false;
         }
 
-        if ($database !== 0) {
-            $redis->select($database);
+        if ($database !== 0 && !$redis->select($database)) {
+            self::logMessage('Redis database selection failed.');
+            return false;
         }
 
         self::$connection     = $redis;
@@ -763,17 +766,19 @@ class StarCacheAdapter
 
     private static function logError(string $context, Exception $e): void
     {
+        // Driver messages may contain connection details.
+        $e = new \RuntimeException($context . ' (' . $e::class . ')');
         if (class_exists('\StarExceptionHandler')) {
             $logger = \StarExceptionHandler::star_getInstance();
             $logger->star_handleException($e);
         } else {
-            error_log("[StarCache] {$context}: {$e->getMessage()}");
+            error_log('[StarCache] ' . $e->getMessage());
         }
     }
 
     private static function logMessage(string $message): void
     {
         $exception = new \RuntimeException($message);
-        self::logError('StarCacheAdapter', $exception);
+        self::logError($message, $exception);
     }
 }

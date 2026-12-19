@@ -124,13 +124,23 @@ class StarResponseController
         }
 
         // Gate 5: plugin/theme opt-out
-        if ((bool) apply_filters('starcache_bypass_page_cache', false)) {
+        if (!self::isEligible()) {
             self::sendNoCache();
             return;
         }
 
         // All gates passed – apply the public-cache policy
         self::sendPublicCacheHeaders();
+    }
+
+    /** Non-document writes belong to the endpoint, including its response policy. */
+    public static function bypassRequest(): void
+    {
+        if (self::requestMethod() === 'GET' || self::requestMethod() === 'HEAD') {
+            self::doNotCache();
+        } elseif (!headers_sent()) {
+            header('X-Cache: BYPASS');
+        }
     }
 
     /**
@@ -156,7 +166,18 @@ class StarResponseController
     public static function isEligible(): bool
     {
         // Hard rule: authenticated users bypass cache
-        if (StarCacheContext::shouldBypass()) {
+        if (StarCacheContext::shouldBypass() || (function_exists('is_user_logged_in') && is_user_logged_in())) {
+            return false;
+        }
+
+        // Shared HTML is only safe on anonymous, uncredentialed document requests.
+        if (
+            !empty($_COOKIE) || !empty($_SERVER['HTTP_COOKIE']) || !empty($_SERVER['HTTP_AUTHORIZATION'])
+            || !empty($_SERVER['REDIRECT_HTTP_AUTHORIZATION']) || isset($_SERVER['PHP_AUTH_USER'])
+            || isset($_SERVER['HTTP_X_WP_NONCE']) || session_status() === PHP_SESSION_ACTIVE
+            || (defined('REST_REQUEST') && REST_REQUEST) || isset($_GET['rest_route'])
+            || (defined('DOING_CRON') && DOING_CRON)
+        ) {
             return false;
         }
 
@@ -201,6 +222,56 @@ class StarResponseController
 
         // Plugin/theme opt-out
         return !(bool) apply_filters('starcache_bypass_page_cache', false);
+    }
+
+    /** Recheck policy at template selection and again after rendering. */
+    public static function canSharePage(): bool
+    {
+        if (headers_sent() || self::$hadUpstreamHeaders !== false || !self::isEligible()) {
+            return false;
+        }
+        $public = false;
+        foreach (headers_list() as $header) {
+            if (preg_match('/^(set-cookie|location|expires|pragma|www-authenticate):/i', $header)) {
+                return false;
+            }
+            if (stripos($header, 'Cache-Control:') === 0) {
+                if (!preg_match('/^Cache-Control: public, max-age=\d+, stale-while-revalidate=\d+$/iD', $header)) {
+                    return false;
+                }
+                $public = true;
+            }
+            if (stripos($header, 'Content-Type:') === 0 && stripos($header, 'text/html') === false) {
+                return false;
+            }
+        }
+        return $public && http_response_code() === 200;
+    }
+
+    public static function sendCacheTags(): void
+    {
+        if (headers_sent()) {
+            return;
+        }
+
+        if (!function_exists('is_singular') || !function_exists('is_archive')) {
+            return;
+        }
+
+        if (is_singular()) {
+            $postId = function_exists('get_queried_object_id') ? get_queried_object_id() : 0;
+            if ($postId) {
+                header('X-Cache-Tags: post-' . (int) $postId);
+            }
+        } elseif (is_archive() || is_home() || is_front_page()) {
+            header('X-Cache-Tags: archive');
+        }
+    }
+
+    /** Keep this request's security headers on a hit. */
+    public static function hit(): void
+    {
+        header('X-Cache: HIT');
     }
 
     /**
@@ -309,7 +380,7 @@ class StarResponseController
     {
         foreach (headers_list() as $header) {
             $lower = strtolower($header);
-            if (str_starts_with($lower, 'cache-control:') || str_starts_with($lower, 'expires:')) {
+            if (preg_match('/^(cache-control|expires|set-cookie):/', $lower)) {
                 return true;
             }
         }

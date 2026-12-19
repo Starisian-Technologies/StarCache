@@ -237,11 +237,14 @@ class StarAssetMinifier
             );
             $tmpPath = $destPath . '.tmp.' . uniqid('', true);
         }
-        if (file_put_contents($tmpPath, $minified, LOCK_EX) === false) {
+        if (@file_put_contents($tmpPath, $minified, LOCK_EX) !== strlen($minified)) {
+            @unlink($tmpPath);
+            error_log('[StarCache] Unable to write optimized asset.');
             return;
         }
 
         if (!@rename($tmpPath, $destPath)) {
+            error_log('[StarCache] Unable to publish optimized asset.');
             @unlink($tmpPath);
             return;
         }
@@ -254,22 +257,27 @@ class StarAssetMinifier
     /**
      * Delete all cached minified assets for the current site.
      */
-    public static function flushAssets(): void
+    public static function flushAssets(): bool
     {
         self::resolveCachePaths();
 
         if (!is_dir(self::$cacheDir)) {
-            return;
+            return true;
         }
 
         $files = glob(self::$cacheDir . '/*.min.{css,js}', GLOB_BRACE);
-        if (!$files) {
-            return;
+        if ($files === false) {
+            return false;
         }
 
+        $ok = true;
         foreach ($files as $file) {
-            @unlink($file);
+            if (!@unlink($file) && file_exists($file)) {
+                error_log('[StarCache] Unable to remove cached asset.');
+                $ok = false;
+            }
         }
+        return $ok;
     }
 
     /**
@@ -329,7 +337,7 @@ class StarAssetMinifier
     private static function processAsset(\WP_Dependencies $deps, string $handle, string $type): void
     {
         $registered = $deps->registered[$handle] ?? null;
-        if ($registered === null || $registered->src === '') {
+        if ($registered === null || !is_string($registered->src) || $registered->src === '') {
             return;
         }
 

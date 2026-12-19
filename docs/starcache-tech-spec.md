@@ -102,6 +102,12 @@ Given a normal WordPress request, the following hook order MUST hold:
 `starcache.php`; not currently covered by an automated integration test
 (see Current state).
 
+Buffering starts at init. Hits wait until template selection so routing and
+access checks can run. Cookie and credential requests bypass sharing. Storage
+requires a successful HTML response with public policy after rendering.
+The CLI reports an incomplete flush if persistent invalidation or asset
+removal fails.
+
 ### AC-002 — MU-plugin release layout
 
 The release archive MUST place the WordPress-discoverable `starcache.php`

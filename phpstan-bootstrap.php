@@ -59,6 +59,7 @@ if (!class_exists('WP_CLI')) {
     {
         public static function add_command(string $name, callable $callable): void {}
         public static function success(string $message): void {}
+        public static function error(string $message): void {}
         public static function line(string $message): void {}
     }
 }
@@ -66,7 +67,7 @@ if (!class_exists('WP_CLI')) {
 if (!class_exists('WP_Dependencies')) {
     class WP_Dependency_Stub
     {
-        public string $src = '';
+        public string|false $src = '';
         public int|string|null $ver = null;
     }
 

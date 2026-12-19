@@ -233,7 +233,6 @@ namespace StarCache {
         $bar->add_menu([
             'id'    => 'starcache',
             'title' => esc_html($label),
-            'href'  => admin_url('tools.php?page=starcache'),
             'meta'  => ['title' => __('StarCache – Active cache backend', 'starcache')],
         ]);
     }, 100);
@@ -244,8 +243,14 @@ namespace StarCache {
     if (defined('WP_CLI') && WP_CLI) {
         \WP_CLI::add_command('starcache flush', static function (): void {
             // Version bumps only — NOT a global cache flush (no thundering herd).
-            StarVersionStore::bumpAll();
-            StarAssetMinifier::flushAssets();
+            $persistent = StarCacheAdapter::getBackend() !== StarCacheAdapter::BACKEND_WP
+                || wp_using_ext_object_cache();
+            $bumped = StarVersionStore::bumpAll();
+            $assets = StarAssetMinifier::flushAssets();
+            if (!$persistent || !$bumped || !$assets) {
+                \WP_CLI::error('StarCache flush incomplete. Check persistent cache and asset permissions.');
+                return;
+            }
             \WP_CLI::success('StarCache flushed (version bumped).');
         });
 

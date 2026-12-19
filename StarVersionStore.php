@@ -89,6 +89,9 @@ class StarVersionStore
     {
         $key        = self::buildKey($group);
         $newVersion = self::atomicBump($key);
+        if ($newVersion === 0) {
+            return 0;
+        }
         do_action('starcache_version_bumped', $group, $newVersion);
         return $newVersion;
     }
@@ -109,11 +112,12 @@ class StarVersionStore
      * Bump all built-in groups at once.
      * Called by WP-CLI `wp starcache flush` — NOT a global cache flush.
      */
-    public static function bumpAll(): void
+    public static function bumpAll(): bool
     {
-        self::bump(self::GROUP_PAGES);
-        self::bump(self::GROUP_QUERIES);
-        self::bump(self::GROUP_OBJECTS);
+        $pages = self::bump(self::GROUP_PAGES);
+        $queries = self::bump(self::GROUP_QUERIES);
+        $objects = self::bump(self::GROUP_OBJECTS);
+        return min($pages, $queries, $objects) > 0;
     }
 
     // -------------------------------------------------------------------------
@@ -142,7 +146,10 @@ class StarVersionStore
     private static function atomicBump(string $key): int
     {
         $newVersion = hrtime(true);
-        StarCacheAdapter::set($key, $newVersion, 0, self::CACHE_GROUP);
+        if (!StarCacheAdapter::set($key, $newVersion, 0, self::CACHE_GROUP)) {
+            error_log('[StarCache] Cache version update failed.');
+            return 0;
+        }
         return $newVersion;
     }
 }
