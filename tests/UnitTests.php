@@ -162,6 +162,7 @@ class UnitTests extends TestCase
         // phpcs:ignore Generic.Files.LineLength
         $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
         // Reset the blog-ID stub to 1 so tests that modify it don't pollute later tests.
+        $GLOBALS['_starcache_test_actions'] = [];
         $GLOBALS['_starcache_test_blog_id'] = 1;
         $GLOBALS['_starcache_wp_cache_flush_calls'] = 0;
         $GLOBALS['_starcache_scheduled_events'] = [];
@@ -1221,6 +1222,52 @@ class UnitTests extends TestCase
     // =========================================================================
     // Version invalidation — no backend flush
     // =========================================================================
+
+    public function testFailedInvalidationDoesNotAnnouncePurge(): void
+    {
+        $reject = new class extends FakeRedisConnection {
+            public function set($key, $value, $options = null): bool
+            {
+                return false;
+            }
+        };
+        $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, $reject);
+        $post = new \WP_Post(42);
+        StarPageCache::purgeOnSave(42, $post);
+        self::assertNotContains('starcache_after_purge', $GLOBALS['_starcache_test_actions']);
+        self::assertNotContains('starcache_version_bumped', $GLOBALS['_starcache_test_actions']);
+        self::assertFalse(StarVersionStore::bumpAll());
+
+        $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, new FakeRedisConnection());
+        StarPageCache::purgeOnSave(42, $post);
+        self::assertContains('starcache_after_purge', $GLOBALS['_starcache_test_actions']);
+    }
+
+    public function testFailedRememberWriteReturnsComputedValueAndLogsWithoutPayload(): void
+    {
+        $reject = new class extends FakeRedisConnection {
+            public function setEx($key, $expiration, $value): bool
+            {
+                return false;
+            }
+        };
+        $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, $reject);
+        $log = tempnam(sys_get_temp_dir(), 'starcache-');
+        self::assertNotFalse($log);
+        $previous = ini_set('error_log', $log);
+        try {
+            $cache = new StarCache();
+            $value = $cache->star_remember('private-key', static fn() => 'private-value', 60);
+            self::assertSame('private-value', $value);
+            self::assertFalse($cache->star_getCachedData('private-key'));
+            $messages = file_get_contents($log);
+            self::assertStringContainsString('Remember write failed', $messages);
+            self::assertStringNotContainsString('private-', $messages);
+        } finally {
+            ini_set('error_log', (string) $previous);
+            unlink($log);
+        }
+    }
 
     public function testVersionBumpInvalidatesWithoutBackendFlush(): void
     {

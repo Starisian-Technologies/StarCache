@@ -316,6 +316,10 @@ if (!function_exists('wp_parse_url')) {
         return parse_url($url, $component);
     }
 }
+if (!function_exists('wp_remote_retrieve_response_code')) {
+    /** @param array<string,mixed>|WP_Error $response */
+    function wp_remote_retrieve_response_code(array|WP_Error $response): int|string { return ''; }
+}
 if (!function_exists('wp_remote_request')) {
     /** @return array<string,mixed>|WP_Error */
     function wp_remote_request(string $url, array $args = []): array|WP_Error

@@ -400,7 +400,11 @@ class StarCache
             'soft_ttl'   => $softTtl,
             'hard_ttl'   => $hardTtl,
         ];
-        return StarCacheAdapter::set($key, $payload, $hardTtl, $group);
+        $stored = StarCacheAdapter::set($key, $payload, $hardTtl, $group);
+        if (!$stored) {
+            error_log('[StarCache] Remember write failed. Returning the computed value without caching it.');
+        }
+        return $stored;
     }
 
     private function resolveSoftTtl(int $hardTtl): int
@@ -440,7 +444,7 @@ class StarCache
             $logger = \StarExceptionHandler::star_getInstance();
             $logger->star_handleException($e);
         } else {
-            error_log("[StarCache] {$message}: {$e->getMessage()}\n{$e->getTraceAsString()}");
+            error_log('[StarCache] ' . $message . ' (' . $e::class . ')');
         }
     }
 }

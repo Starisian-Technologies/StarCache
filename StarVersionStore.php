@@ -83,7 +83,7 @@ class StarVersionStore
      * now effectively unreachable and will expire naturally.
      *
      * @param  string $group  Logical group name.
-     * @return int            The new (incremented) version number.
+     * @return int            The new version, or zero if the write failed.
      */
     public static function bump(string $group): int
     {
@@ -105,7 +105,9 @@ class StarVersionStore
      */
     public static function reset(string $group): void
     {
-        StarCacheAdapter::set(self::buildKey($group), self::INITIAL_VER, 0, self::CACHE_GROUP);
+        if (!StarCacheAdapter::set(self::buildKey($group), self::INITIAL_VER, 0, self::CACHE_GROUP)) {
+            error_log('[StarCache] Cache version reset failed.');
+        }
     }
 
     /**

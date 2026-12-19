@@ -215,6 +215,7 @@ if (!function_exists('add_filter')) {
 if (!function_exists('do_action')) {
     function do_action(string $tag, mixed ...$args): void
     {
+        $GLOBALS['_starcache_test_actions'][] = $tag;
     }
 }
 

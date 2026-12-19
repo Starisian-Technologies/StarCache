@@ -241,21 +241,35 @@ class StarPageCache
 
         // Version bump makes ALL pages/fragments built with the old version
         // unreachable – no need to enumerate individual keys.
-        StarVersionStore::bump(StarVersionStore::GROUP_PAGES);
-        StarVersionStore::bump(StarVersionStore::GROUP_OBJECTS);
+        $pages = StarVersionStore::bump(StarVersionStore::GROUP_PAGES);
+        $objects = StarVersionStore::bump(StarVersionStore::GROUP_OBJECTS);
+        $purged = $pages > 0 && $objects > 0;
+
+        // A runtime-only fallback cannot invalidate the disconnected persistent cache.
+        if (
+            (defined('WP_REDIS_HOST') || defined('WP_REDIS_PORT'))
+            && StarCacheAdapter::getBackend() === StarCacheAdapter::BACKEND_WP
+            && !wp_using_ext_object_cache()
+        ) {
+            $purged = false;
+        }
 
         // Send Varnish PURGE for the specific URL as well (edge cache)
         if (self::isVarnishEnabled()) {
             $url = function_exists('get_permalink') ? get_permalink($postId) : null;
             if ($url) {
-                self::varnishPurge($url);
+                $purged = self::varnishPurge($url) && $purged;
             }
             $homeUrl = function_exists('home_url') ? home_url('/') : null;
             if ($homeUrl) {
-                self::varnishPurge($homeUrl);
+                $purged = self::varnishPurge($homeUrl) && $purged;
             }
         }
 
+        if (!$purged) {
+            self::logMessage('Post invalidation incomplete for post ' . $postId . '. Retry the flush after recovery.');
+            return;
+        }
         do_action('starcache_after_purge', $postId, $post);
     }
 
@@ -332,15 +346,15 @@ class StarPageCache
      *
      * @param string $url
      */
-    private static function varnishPurge(string $url): void
+    private static function varnishPurge(string $url): bool
     {
         $host = defined('VARNISH_HOST') ? VARNISH_HOST : self::VARNISH_HOST;
         $port = defined('VARNISH_PORT') ? (int) VARNISH_PORT : self::VARNISH_PORT;
 
         $parsed      = wp_parse_url($url);
         if (!is_array($parsed)) {
-            self::logMessage('Varnish PURGE skipped: malformed URL – ' . $url);
-            return;
+            self::logMessage('Varnish PURGE skipped: malformed URL.');
+            return false;
         }
         $path        = ($parsed['path'] ?? '/');
         $requestHost = 'localhost';
@@ -369,8 +383,15 @@ class StarPageCache
         $response = wp_remote_request($purgeUrl, $args);
 
         if ($response instanceof \WP_Error) {
-            self::logMessage('Varnish PURGE failed for ' . $url . ': ' . $response->get_error_message());
+            self::logMessage('Varnish PURGE transport failed.');
+            return false;
         }
+        $status = wp_remote_retrieve_response_code($response);
+        if (!is_numeric($status) || $status < 200 || $status >= 300) {
+            self::logMessage('Varnish PURGE failed with HTTP status ' . (int) $status);
+            return false;
+        }
+        return true;
     }
 
     // -------------------------------------------------------------------------
