@@ -15,6 +15,7 @@ use StarCache\StarVersionStore;
 use StarCache\StarQueryCache;
 use StarCache\StarCacheAdapter;
 use StarCache\StarTransientCache;
+use StarCache\StarObjectCache;
 
 class FakeRedisConnection extends \Redis
 {
@@ -1176,6 +1177,79 @@ class UnitTests extends TestCase
     // =========================================================================
     // StarCacheAdapter — add/flush safety behavior
     // =========================================================================
+
+    public function testMemcachedProbeDoesNotRequireWordPressPluggableFunctions(): void
+    {
+        self::assertFalse(function_exists('wp_generate_password'));
+        $keyMethod = new \ReflectionMethod(StarCacheAdapter::class, 'generateProbeKey');
+        $first = $keyMethod->invoke(null);
+        $second = $keyMethod->invoke(null);
+        self::assertMatchesRegularExpression('/^starcache_probe_[a-f0-9]+$/', $first);
+        self::assertNotSame($first, $second);
+
+        if (extension_loaded('memcached')) {
+            $probe = new \ReflectionMethod(StarCacheAdapter::class, 'tryMemcached');
+            self::assertIsBool($probe->invoke(null));
+        }
+    }
+
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testAdapterFallsBackWithoutPluggableFunctionsDuringBootstrap(): void
+    {
+        if (!extension_loaded('memcached')) {
+            self::markTestSkipped('Memcached extension is required.');
+        }
+        define('WP_REDIS_PORT', 1);
+        define('MEMCACHED_SERVERS', [['host' => '127.0.0.1', 'port' => 1]]);
+        define('MEMCACHE_SERVER_PORT', 1);
+        (new \ReflectionProperty(StarCacheAdapter::class, 'initialised'))->setValue(null, false);
+        self::assertFalse(function_exists('wp_generate_password'));
+        $log = tempnam(sys_get_temp_dir(), 'starcache-test-');
+        self::assertIsString($log);
+        $previousLog = ini_set('error_log', $log);
+        try {
+            StarCacheAdapter::init();
+            self::assertSame(StarCacheAdapter::BACKEND_WP, StarCacheAdapter::getBackend());
+        } finally {
+            if ($previousLog !== false) {
+                ini_set('error_log', $previousLog);
+            }
+            unlink($log);
+        }
+    }
+
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testNativeGlobalGroupsFollowActiveNetwork(): void
+    {
+        require_once dirname(__DIR__) . '/phpstan-bootstrap.php';
+        $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, new FakeRedisConnection());
+        $cacheClass = new \ReflectionClass(StarObjectCache::class);
+        $state = ['prefix' => 'test-prefix', 'generation' => 'test-generation', 'available' => true];
+        foreach ($state as $name => $value) {
+            $cacheClass->getProperty($name)->setValue(null, $value);
+        }
+        $cache = new StarObjectCache();
+        $groups = new \ReflectionProperty(\WP_Object_Cache::class, 'global_groups');
+        $groups->setValue($cache, ['custom' => true, 'users' => true]);
+        $scope = new \ReflectionMethod(StarObjectCache::class, 'scope');
+        unset($GLOBALS['current_site']);
+        self::assertSame('test-prefix:test-generation:network:1', $scope->invoke($cache, 'custom'));
+        define('SITE_ID_CURRENT_SITE', 7);
+        self::assertSame('test-prefix:test-generation:network:7', $scope->invoke($cache, 'custom'));
+        $GLOBALS['current_site'] = (object) ['id' => 1];
+        self::assertTrue($cache->set('key', 'network-one', 'custom'));
+        self::assertTrue($cache->set('key', 'shared-user', 'users'));
+        $GLOBALS['current_site'] = (object) ['id' => 2];
+        self::assertFalse($cache->get('key', 'custom'));
+        self::assertSame('shared-user', $cache->get('key', 'users'));
+        self::assertTrue($cache->set('key', 'network-two', 'custom'));
+        self::assertTrue($cache->flush_group('custom'));
+        self::assertFalse($cache->get('key', 'custom'));
+        $GLOBALS['current_site'] = (object) ['id' => 1];
+        self::assertSame('network-one', $cache->get('key', 'custom'));
+    }
 
     public function testAdapterAddStoresOnlyWhenAbsentInWpFallback(): void
     {

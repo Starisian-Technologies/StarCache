@@ -505,6 +505,15 @@ class StarCacheAdapter
     // Backend detection
     // -------------------------------------------------------------------------
 
+    private static function generateProbeKey(): string
+    {
+        try {
+            return 'starcache_probe_' . bin2hex(random_bytes(8));
+        } catch (\Throwable) {
+            return 'starcache_probe_' . str_replace('.', '', uniqid('', true));
+        }
+    }
+
     private static function tryRedis(): bool
     {
         if (!extension_loaded('redis')) {
@@ -607,7 +616,7 @@ class StarCacheAdapter
         }
 
         // Verify connectivity via a trivial set/get
-        $testKey = 'starcache_probe_' . wp_generate_password(8, false);
+        $testKey = self::generateProbeKey();
         $memcached->set($testKey, 1, 5);
         if ($memcached->getResultCode() !== \Memcached::RES_SUCCESS) {
             return false;

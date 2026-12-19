@@ -136,7 +136,14 @@ final class StarObjectCache extends \WP_Object_Cache
         $base = self::$prefix . ':' . self::$generation;
         if (isset($this->global_groups[$group])) {
             // WP keys network options by network ID itself. Users and site lookups are installation-wide.
-            $network = defined('SITE_ID_CURRENT_SITE') ? (int) SITE_ID_CURRENT_SITE : get_current_network_id();
+            global $current_site;
+            if (is_object($current_site) && isset($current_site->id)) {
+                $network = (int) $current_site->id;
+            } elseif (defined('SITE_ID_CURRENT_SITE')) {
+                $network = (int) SITE_ID_CURRENT_SITE;
+            } else {
+                $network = 1;
+            }
             $shared = in_array($group, [
                 'users', 'user_meta', 'useremail', 'userlogins', 'userslugs', 'user-queries',
                 'sites', 'site-details', 'site-options', 'site-queries', 'networks', 'network-queries',

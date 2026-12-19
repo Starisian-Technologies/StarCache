@@ -245,17 +245,6 @@ if (!function_exists('site_url')) {
     }
 }
 
-if (!function_exists('wp_generate_password')) {
-    /**
-     * Test-only stub – uses str_shuffle which is NOT cryptographically secure.
-     * In production WordPress, wp_generate_password() uses wp_rand().
-     */
-    function wp_generate_password(int $length = 12, bool $specialChars = true): string
-    {
-        return substr(str_shuffle('abcdefghijklmnopqrstuvwxyz0123456789'), 0, $length);
-    }
-}
-
 if (!function_exists('wp_remote_request')) {
     function wp_remote_request(string $url, array $args = [])
     {
