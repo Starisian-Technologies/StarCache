@@ -18,6 +18,8 @@ final class StarObjectCache extends \WP_Object_Cache
 
     /** @var array<string, bool> */
     private array $runtime = [];
+    /** @var array<string, array<string, array<int|string, mixed>>> */
+    private array $local = [];
     private int $site;
 
     public function __construct()
@@ -183,6 +185,14 @@ final class StarObjectCache extends \WP_Object_Cache
             return false;
         }
         if ($this->persistent($group)) {
+            $scope = $this->scope($group);
+            if (!$force && array_key_exists($key, $this->local[$scope][$group] ?? [])) {
+                ++$this->cache_hits;
+                $found = true;
+                $value = $this->local[$scope][$group][$key];
+                return is_object($value) ? clone $value : $value;
+            }
+            unset($this->local[$scope][$group][$key]);
             try {
                 $raw = self::redis()->get($this->key($group, (string) $key));
                 if (is_string($raw)) {
@@ -190,6 +200,7 @@ final class StarObjectCache extends \WP_Object_Cache
                     if ($value !== false || $raw === 'b:0;') {
                         ++$this->cache_hits;
                         $found = true;
+                        $this->local[$scope][$group][$key] = is_object($value) ? clone $value : $value;
                         return $value;
                     }
                     error_log('[StarCache] Invalid native object cache entry.');
@@ -249,6 +260,7 @@ final class StarObjectCache extends \WP_Object_Cache
                 default => parent::set($key, $data, $group, $expire),
             };
         }
+        unset($this->local[$this->scope($group)][$group][$key]);
         // Bound unreachable entries after a version rotation. Explicit TTLs take precedence.
         $options = ['EX' => $expire > 0 ? $expire : 86400];
         if ($op !== 'set') {
@@ -283,6 +295,7 @@ final class StarObjectCache extends \WP_Object_Cache
         if (!$this->persistent($group)) {
             return parent::delete($key, $group);
         }
+        unset($this->local[$this->scope($group)][$group][$key]);
         try {
             return (bool) self::redis()->del($this->key($group, (string) $key));
         } catch (RedisException $e) {
@@ -320,6 +333,7 @@ final class StarObjectCache extends \WP_Object_Cache
         if (!$this->persistent($group)) {
             return $offset < 0 ? parent::decr($key, -$offset, $group) : parent::incr($key, $offset, $group);
         }
+        unset($this->local[$this->scope($group)][$group][$key]);
         try {
             $redis = self::redis();
             $id = $this->key($group, (string) $key);
@@ -349,6 +363,7 @@ final class StarObjectCache extends \WP_Object_Cache
 
     public function flush_runtime(): bool
     {
+        $this->local = [];
         return parent::flush();
     }
 
@@ -362,6 +377,7 @@ final class StarObjectCache extends \WP_Object_Cache
         if (!$this->persistent($group)) {
             return self::$available;
         }
+        unset($this->local[$this->scope($group)][$group]);
         try {
             self::version($this->groupKey($group), true);
             return true;
@@ -374,6 +390,7 @@ final class StarObjectCache extends \WP_Object_Cache
     public function flushSite(): bool
     {
         parent::flush();
+        unset($this->local[self::$prefix . ':' . self::$generation . ':site:' . $this->site]);
         try {
             self::version(self::$prefix . ':' . self::$generation . ':site:' . $this->site, true);
             return true;
@@ -386,6 +403,7 @@ final class StarObjectCache extends \WP_Object_Cache
     public function flush(): bool
     {
         parent::flush();
+        $this->local = [];
         try {
             self::$generation = self::version(self::$prefix, true);
             return true;

@@ -299,6 +299,9 @@ connection. WordPress supplies bulk operations through cache-compat.php. Blog ke
 follow switch_to_blog(). Custom global groups share the current network. Core user
 and network lookup groups span the installation, and WordPress includes the network
 ID in site-options keys. Nonpersistent groups stay in core's request-local cache.
+Persistent reads also use a request-local value cache scoped by blog or global
+group. Forced reads bypass it; writes, deletes, counters, and flushes evict the
+affected local entries.
 
 Group, site and installation flushes rotate namespace tokens without clearing other
 Redis applications. Zero TTL entries use a one-day retention bound for discarded
