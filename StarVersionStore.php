@@ -147,7 +147,7 @@ class StarVersionStore
      */
     private static function atomicBump(string $key): int
     {
-        $newVersion = hrtime(true);
+        $newVersion = (int) hrtime(true);
         if (!StarCacheAdapter::set($key, $newVersion, 0, self::CACHE_GROUP)) {
             error_log('[StarCache] Cache version update failed.');
             return 0;
