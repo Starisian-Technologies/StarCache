@@ -169,7 +169,7 @@ class StarPageCache
      */
     public static function getFragment(string $name): bool
     {
-        if (!StarResponseController::isEligible()) {
+        if (!StarResponseController::canUseSharedCache()) {
             ob_start();
             return false;
         }
@@ -199,7 +199,10 @@ class StarPageCache
         }
 
         $key = self::buildFragmentKey($name);
-        if (StarResponseController::isEligible() && !StarCacheAdapter::set($key, $output, $ttl, self::GROUP_FRAG)) {
+        if (
+            StarResponseController::canUseSharedCache()
+            && !StarCacheAdapter::set($key, $output, $ttl, self::GROUP_FRAG)
+        ) {
             error_log('[StarCache] Fragment cache write failed.');
         }
         echo $output;

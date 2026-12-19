@@ -224,6 +224,30 @@ class StarResponseController
         return !(bool) apply_filters('starcache_bypass_page_cache', false);
     }
 
+    public static function hasPrivateResponseHeaders(): bool
+    {
+        foreach (headers_list() as $header) {
+            $lower = strtolower($header);
+
+            if (str_starts_with($lower, 'set-cookie:')) {
+                return true;
+            }
+
+            if (str_starts_with($lower, 'cache-control:')) {
+                if (preg_match('/\b(private|no-store|no-cache)\b/', $lower) === 1) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static function canUseSharedCache(): bool
+    {
+        return self::isEligible() && !self::hasPrivateResponseHeaders();
+    }
+
     /** Recheck policy at template selection and again after rendering. */
     public static function canSharePage(): bool
     {

@@ -168,6 +168,7 @@ class UnitTests extends TestCase
         $GLOBALS['_starcache_scheduled_events'] = [];
         $GLOBALS['_starcache_wpcache'] = [];
         $GLOBALS['_starcache_transients'] = [];
+        $GLOBALS['_starcache_test_response_headers'] = [];
         $this->resetAdapterToWpFallback();
     }
 
@@ -504,6 +505,55 @@ class UnitTests extends TestCase
 
         ob_start();
         self::assertTrue(StarPageCache::getFragment('title'));
+        self::assertSame('public', ob_get_clean());
+    }
+
+    public function testResponsePrivacyHeadersPreventFragmentReadsAndWrites(): void
+    {
+        ob_start();
+        self::assertFalse(StarPageCache::getFragment('title'));
+        echo 'public';
+        StarPageCache::saveFragment('title');
+        self::assertSame('public', ob_get_clean());
+
+        foreach (
+            ['Set-Cookie: session=1', 'cache-control: PRIVATE', 'Cache-Control: no-store',
+            'CACHE-CONTROL: public, NO-CACHE'] as $header
+        ) {
+            $GLOBALS['_starcache_test_response_headers'] = [$header];
+            self::assertTrue(StarResponseController::hasPrivateResponseHeaders());
+            self::assertFalse(StarResponseController::canUseSharedCache());
+            ob_start();
+            self::assertFalse(StarPageCache::getFragment('title'));
+            echo 'personal';
+            StarPageCache::saveFragment('title');
+            self::assertSame('personal', ob_get_clean());
+        }
+
+        $GLOBALS['_starcache_test_response_headers'] = ['Cache-Control: public, max-age=300'];
+        self::assertFalse(StarResponseController::hasPrivateResponseHeaders());
+        ob_start();
+        self::assertTrue(StarPageCache::getFragment('title'));
+        self::assertSame('public', ob_get_clean());
+    }
+
+    public function testFragmentWriteRechecksResponsePrivacyAfterRendering(): void
+    {
+        foreach (['Set-Cookie: session=1', 'Cache-Control: private, no-store', 'Cache-Control: no-cache'] as $header) {
+            $GLOBALS['_starcache_test_response_headers'] = [];
+            ob_start();
+            self::assertFalse(StarPageCache::getFragment('late-header'));
+            echo 'personal';
+            $GLOBALS['_starcache_test_response_headers'] = [$header];
+            StarPageCache::saveFragment('late-header');
+            self::assertSame('personal', ob_get_clean());
+        }
+
+        $GLOBALS['_starcache_test_response_headers'] = [];
+        ob_start();
+        self::assertFalse(StarPageCache::getFragment('late-header'));
+        echo 'public';
+        StarPageCache::saveFragment('late-header');
         self::assertSame('public', ob_get_clean());
     }
 
