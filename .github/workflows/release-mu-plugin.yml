@@ -34,6 +34,8 @@ jobs:
             LICENSE \
             README.md \
             index.php \
+            object-cache.php \
+            StarObjectCache.php \
             StarAssetMinifier.php \
             StarCache.php \
             StarCacheAdapter.php \

@@ -79,8 +79,8 @@ class StarAssetMinifier
 
         self::resolveCachePaths();
 
-        if (!is_dir(self::$cacheDir)) {
-            wp_mkdir_p(self::$cacheDir);
+        if (!is_dir(self::$cacheDir) && !wp_mkdir_p(self::$cacheDir)) {
+            error_log('[StarCache] Unable to create asset cache directory.');
         }
     }
 
@@ -210,7 +210,8 @@ class StarAssetMinifier
      */
     public static function buildAssetFromCron(string $localPath, string $destPath, string $type): void
     {
-        if (!is_readable($localPath)) {
+        if (!is_file($localPath) || !is_readable($localPath)) {
+            error_log('[StarCache] Asset source is missing or unreadable.');
             return;
         }
 
@@ -219,8 +220,9 @@ class StarAssetMinifier
             return;
         }
 
-        $source = file_get_contents($localPath);
+        $source = @file_get_contents($localPath);
         if ($source === false) {
+            error_log('[StarCache] Unable to read asset source.');
             return;
         }
 
@@ -237,11 +239,14 @@ class StarAssetMinifier
             );
             $tmpPath = $destPath . '.tmp.' . uniqid('', true);
         }
-        if (file_put_contents($tmpPath, $minified, LOCK_EX) === false) {
+        if (@file_put_contents($tmpPath, $minified, LOCK_EX) !== strlen($minified)) {
+            @unlink($tmpPath);
+            error_log('[StarCache] Unable to write optimized asset.');
             return;
         }
 
         if (!@rename($tmpPath, $destPath)) {
+            error_log('[StarCache] Unable to publish optimized asset.');
             @unlink($tmpPath);
             return;
         }
@@ -254,22 +259,27 @@ class StarAssetMinifier
     /**
      * Delete all cached minified assets for the current site.
      */
-    public static function flushAssets(): void
+    public static function flushAssets(): bool
     {
         self::resolveCachePaths();
 
         if (!is_dir(self::$cacheDir)) {
-            return;
+            return true;
         }
 
         $files = glob(self::$cacheDir . '/*.min.{css,js}', GLOB_BRACE);
-        if (!$files) {
-            return;
+        if ($files === false) {
+            return false;
         }
 
+        $ok = true;
         foreach ($files as $file) {
-            @unlink($file);
+            if (!@unlink($file) && file_exists($file)) {
+                error_log('[StarCache] Unable to remove cached asset.');
+                $ok = false;
+            }
         }
+        return $ok;
     }
 
     /**
@@ -329,7 +339,7 @@ class StarAssetMinifier
     private static function processAsset(\WP_Dependencies $deps, string $handle, string $type): void
     {
         $registered = $deps->registered[$handle] ?? null;
-        if ($registered === null || $registered->src === '') {
+        if ($registered === null || !is_string($registered->src) || $registered->src === '') {
             return;
         }
 
@@ -364,7 +374,9 @@ class StarAssetMinifier
             // the minified file will be ready for the next request.  Serve the
             // original, unmodified asset for this request (no blocking I/O).
             if (!wp_next_scheduled(self::CRON_HOOK, [$localPath, $destPath, $type])) {
-                wp_schedule_single_event(time(), self::CRON_HOOK, [$localPath, $destPath, $type]);
+                if (!wp_schedule_single_event(time(), self::CRON_HOOK, [$localPath, $destPath, $type])) {
+                    error_log('[StarCache] Unable to schedule asset optimization. Serving original asset.');
+                }
             }
             return;
         }

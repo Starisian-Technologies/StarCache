@@ -59,6 +59,7 @@ if (!class_exists('WP_CLI')) {
     {
         public static function add_command(string $name, callable $callable): void {}
         public static function success(string $message): void {}
+        public static function error(string $message): void {}
         public static function line(string $message): void {}
     }
 }
@@ -66,7 +67,7 @@ if (!class_exists('WP_CLI')) {
 if (!class_exists('WP_Dependencies')) {
     class WP_Dependency_Stub
     {
-        public string $src = '';
+        public string|false $src = '';
         public int|string|null $ver = null;
     }
 
@@ -140,6 +141,11 @@ if (!class_exists('Redis')) {
         public function connect(string $host, int $port, float $timeout = 0): bool { return false; }
         public function auth(string $password): bool { return false; }
         public function select(int $database): bool { return true; }
+        public function watch(string $key): bool { return true; }
+        public function unwatch(): bool { return true; }
+        public function multi(): self { return $this; }
+        /** @return list<mixed>|false */
+        public function exec(): array|false { return false; }
         public function get(string $key): string|false { return false; }
         public function setEx(string $key, int $ttl, string $value): bool { return true; }
         public function set(string $key, mixed $value, mixed ...$options): bool|string { return true; }
@@ -234,7 +240,7 @@ if (!function_exists('is_ssl')) {
     function is_ssl(): bool { return false; }
 }
 if (!function_exists('wp_using_ext_object_cache')) {
-    function wp_using_ext_object_cache(): bool { return false; }
+    function wp_using_ext_object_cache(?bool $using = null): bool { return false; }
 }
 if (!function_exists('apply_filters')) {
     function apply_filters(string $hook, mixed $value, mixed ...$args): mixed { return $value; }
@@ -315,6 +321,10 @@ if (!function_exists('wp_parse_url')) {
         return parse_url($url, $component);
     }
 }
+if (!function_exists('wp_remote_retrieve_response_code')) {
+    /** @param array<string,mixed>|WP_Error $response */
+    function wp_remote_retrieve_response_code(array|WP_Error $response): int|string { return ''; }
+}
 if (!function_exists('wp_remote_request')) {
     /** @return array<string,mixed>|WP_Error */
     function wp_remote_request(string $url, array $args = []): array|WP_Error
@@ -363,3 +373,32 @@ if (!function_exists('is_singular')) {
 if (!function_exists('get_queried_object_id')) {
     function get_queried_object_id(): int { return 0; }
 }
+
+if (!class_exists('WP_Object_Cache')) {
+    class WP_Object_Cache
+    {
+        /** @var array<string, bool> */
+        protected array $global_groups = [];
+        public int $cache_hits = 0;
+        public int $cache_misses = 0;
+        public function __construct() {}
+        protected function is_valid_key(mixed $key): bool { return is_string($key) || is_int($key); }
+        public function switch_to_blog(int $blog_id): void {}
+        public function flush(): bool { return true; }
+        public function flush_group(string $group): bool { return true; }
+        public function get(mixed $key, string $group, bool $force, mixed &$found): mixed { return false; }
+        public function set(mixed $key, mixed $data, string $group, int $expire): bool { return true; }
+        public function add(mixed $key, mixed $data, string $group, int $expire): bool { return true; }
+        public function replace(mixed $key, mixed $data, string $group, int $expire): bool { return true; }
+        public function delete(mixed $key, string $group): bool { return true; }
+        public function incr(mixed $key, int $offset, string $group): int|false { return false; }
+        public function decr(mixed $key, int $offset, string $group): int|false { return false; }
+    }
+}
+if (!function_exists('get_current_network_id')) {
+    function get_current_network_id(): int { return 1; }
+}
+if (!function_exists('wp_suspend_cache_addition')) {
+    function wp_suspend_cache_addition(): bool { return false; }
+}
+defined('DB_NAME') || define('DB_NAME', 'wordpress');

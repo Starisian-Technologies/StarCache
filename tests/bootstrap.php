@@ -9,6 +9,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/response-headers.php';
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -208,6 +210,9 @@ if (!function_exists('add_action')) {
 if (!function_exists('add_filter')) {
     function add_filter(string $tag, $callback, int $priority = 10, int $acceptedArgs = 1): bool
     {
+        if ($tag === 'template_include') {
+            $GLOBALS['_starcache_test_template_filter'] = $callback;
+        }
         return true;
     }
 }
@@ -215,6 +220,7 @@ if (!function_exists('add_filter')) {
 if (!function_exists('do_action')) {
     function do_action(string $tag, mixed ...$args): void
     {
+        $GLOBALS['_starcache_test_actions'][] = $tag;
     }
 }
 
@@ -233,20 +239,9 @@ if (!function_exists('home_url')) {
 }
 
 if (!function_exists('site_url')) {
-    function site_url(string $path = '', string $scheme = null): string
+    function site_url(string $path = '', ?string $scheme = null): string
     {
         return 'http://localhost' . $path;
-    }
-}
-
-if (!function_exists('wp_generate_password')) {
-    /**
-     * Test-only stub – uses str_shuffle which is NOT cryptographically secure.
-     * In production WordPress, wp_generate_password() uses wp_rand().
-     */
-    function wp_generate_password(int $length = 12, bool $specialChars = true): string
-    {
-        return substr(str_shuffle('abcdefghijklmnopqrstuvwxyz0123456789'), 0, $length);
     }
 }
 

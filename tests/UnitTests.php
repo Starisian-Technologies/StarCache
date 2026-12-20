@@ -15,6 +15,7 @@ use StarCache\StarVersionStore;
 use StarCache\StarQueryCache;
 use StarCache\StarCacheAdapter;
 use StarCache\StarTransientCache;
+use StarCache\StarObjectCache;
 
 class FakeRedisConnection extends \Redis
 {
@@ -162,11 +163,14 @@ class UnitTests extends TestCase
         // phpcs:ignore Generic.Files.LineLength
         $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
         // Reset the blog-ID stub to 1 so tests that modify it don't pollute later tests.
+        $GLOBALS['_starcache_test_actions'] = [];
         $GLOBALS['_starcache_test_blog_id'] = 1;
         $GLOBALS['_starcache_wp_cache_flush_calls'] = 0;
         $GLOBALS['_starcache_scheduled_events'] = [];
         $GLOBALS['_starcache_wpcache'] = [];
         $GLOBALS['_starcache_transients'] = [];
+        $GLOBALS['_starcache_test_response_headers'] = [];
+        $GLOBALS['_starcache_test_template_filter'] = null;
         $this->resetAdapterToWpFallback();
     }
 
@@ -468,6 +472,466 @@ class UnitTests extends TestCase
     {
         $_SERVER['REQUEST_METHOD'] = 'POST';
         $this->assertFalse(StarResponseController::isEligible());
+    }
+
+    public function testLateCookieProtectsShortAndUnroutedOutput(): void
+    {
+        $property = new \ReflectionProperty(StarPageCache::class, 'currentPageKey');
+        try {
+            foreach ([null, 'sample'] as $key) {
+                $property->setValue(null, $key);
+                $GLOBALS['_starcache_test_response_headers'] = ['Set-Cookie: session=private'];
+                self::assertSame('ok', StarPageCache::capturePageOutput('ok', PHP_OUTPUT_HANDLER_FINAL));
+                self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+            }
+        } finally {
+            $property->setValue(null, null);
+            $GLOBALS['_starcache_test_response_headers'] = [];
+        }
+    }
+
+    public function testPageCacheDoesNotStoreNonFinalOutputFlush(): void
+    {
+        $property = new \ReflectionProperty(StarPageCache::class, 'currentPageKey');
+        try {
+            $property->setValue(null, 'sample');
+            $html = 'partial page prefix';
+
+            self::assertSame(
+                $html,
+                StarPageCache::capturePageOutput(
+                    $html,
+                    PHP_OUTPUT_HANDLER_START | PHP_OUTPUT_HANDLER_WRITE
+                )
+            );
+            self::assertNull($property->getValue());
+            self::assertSame([], array_filter(
+                array_keys($GLOBALS['_starcache_wpcache']),
+                static fn ($key): bool => str_starts_with($key, 'starcache_page:')
+            ));
+            self::assertContains(
+                'Cache-Control: no-store, no-cache, must-revalidate',
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+        } finally {
+            $property->setValue(null, null);
+            $GLOBALS['_starcache_test_response_headers'] = [];
+        }
+    }
+
+    public function testPageCacheRejectsHitWhenNestedHandlerAddsPrivateHeader(): void
+    {
+        $level = ob_get_level();
+        $status = http_response_code(200);
+        $pageKey = new \ReflectionProperty(StarPageCache::class, 'currentPageKey');
+        $bufferLevel = new \ReflectionProperty(StarPageCache::class, 'bufferLevel');
+        try {
+            ob_start();
+            StarPageCache::startPageCache();
+            StarResponseController::apply();
+            self::assertTrue(StarResponseController::canSharePage());
+
+            ob_start(static function (string $html, int $phase): string {
+                if (($phase & PHP_OUTPUT_HANDLER_FINAL) !== 0) {
+                    $GLOBALS['_starcache_test_response_headers'][] = 'Set-Cookie: nested=private';
+                }
+                return $html;
+            });
+            $serve = new \ReflectionMethod(StarPageCache::class, 'serveCachedPage');
+
+            self::assertFalse($serve->invoke(null, ['html' => 'cached page']));
+            self::assertContains(
+                'Set-Cookie: nested=private',
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertContains(
+                'Cache-Control: no-store, no-cache, must-revalidate',
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+            self::assertNull($pageKey->getValue());
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+            $pageKey->setValue(null, null);
+            $bufferLevel->setValue(null, null);
+            if (is_int($status)) {
+                http_response_code($status);
+            }
+        }
+    }
+
+    public function testPageCacheDiscardsOwnedBuffersBeforeServingHit(): void
+    {
+        $level = ob_get_level();
+        $status = http_response_code(200);
+        ob_start();
+        try {
+            echo 'parent:';
+            StarPageCache::startPageCache();
+            echo 'prefix:';
+            StarResponseController::apply();
+            self::assertTrue(StarResponseController::canSharePage());
+            $filter = $GLOBALS['_starcache_test_template_filter'];
+            self::assertIsCallable($filter);
+            self::assertSame('template.php', $filter('template.php'));
+            echo 'template content';
+            ob_end_flush();
+
+            self::assertSame('parent:prefix:template content', ob_get_contents());
+            $pageEntries = array_filter(
+                $GLOBALS['_starcache_wpcache'],
+                static fn ($key): bool => str_starts_with($key, 'starcache_page:'),
+                ARRAY_FILTER_USE_KEY
+            );
+            self::assertCount(1, $pageEntries);
+            $cached = reset($pageEntries);
+            self::assertSame('prefix:template content', $cached['html']);
+
+            ob_clean();
+            echo 'parent:';
+            StarResponseController::reset();
+            $GLOBALS['_starcache_test_response_headers'] = [];
+            StarPageCache::startPageCache();
+            echo 'prefix:';
+            ob_start();
+            echo 'nested:';
+            StarResponseController::apply();
+            $serve = new \ReflectionMethod(StarPageCache::class, 'serveCachedPage');
+            $cached['headers'] = [
+                'X-Robots-Tag: noindex', 'Set-Cookie: private=1', 'Cache-Control: private',
+                "Content-Language: en\r\nSet-Cookie: bad", 'Link: </?secret=1>; rel=canonical',
+            ];
+            self::assertTrue($serve->invoke(null, $cached));
+            $sent = $GLOBALS['_starcache_test_response_headers'];
+            self::assertContains('X-Robots-Tag: noindex', $sent);
+            self::assertNotContains('Set-Cookie: private=1', $sent);
+            self::assertNotContains('Cache-Control: private', $sent);
+            self::assertNotContains($cached['headers'][3], $sent);
+            self::assertNotContains($cached['headers'][4], $sent);
+
+            self::assertSame($level + 1, ob_get_level());
+            self::assertSame('parent:prefix:template content', ob_get_contents());
+            self::assertSame($pageEntries, array_intersect_key($GLOBALS['_starcache_wpcache'], $pageEntries));
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+            (new \ReflectionProperty(StarPageCache::class, 'currentPageKey'))->setValue(null, null);
+            (new \ReflectionProperty(StarPageCache::class, 'bufferLevel'))->setValue(null, null);
+            (new \ReflectionProperty(StarPageCache::class, 'servingHit'))->setValue(null, false);
+            if (is_int($status)) {
+                http_response_code($status);
+            }
+        }
+    }
+
+    public function testPageCacheDoesNotStoreCleanedBuffer(): void
+    {
+        $level = ob_get_level();
+        $status = http_response_code(200);
+        try {
+            StarPageCache::startPageCache();
+            StarResponseController::apply();
+            self::assertTrue(StarResponseController::canSharePage());
+            $filter = $GLOBALS['_starcache_test_template_filter'];
+            self::assertIsCallable($filter);
+            self::assertSame('template.php', $filter('template.php'));
+            echo 'discarded page output';
+            ob_end_clean();
+            self::assertSame([], array_filter(
+                array_keys($GLOBALS['_starcache_wpcache']),
+                static fn ($key): bool => str_starts_with($key, 'starcache_page:')
+            ));
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+            (new \ReflectionProperty(StarPageCache::class, 'currentPageKey'))->setValue(null, null);
+            (new \ReflectionProperty(StarPageCache::class, 'bufferLevel'))->setValue(null, null);
+            if (is_int($status)) {
+                http_response_code($status);
+            }
+        }
+    }
+
+    public function testPageBypassPreservesUpstreamPoliciesAtBothGates(): void
+    {
+        foreach (['Cache-Control: public, max-age=600', 'Expires: Wed, 21 Oct 2037 07:28:00 GMT'] as $policy) {
+            foreach ([true, false] as $early) {
+                StarResponseController::reset();
+                $GLOBALS['_starcache_test_response_headers'] = $early ? [$policy] : [];
+                $GLOBALS['_starcache_test_template_filter'] = null;
+                $level = ob_get_level();
+                try {
+                    StarPageCache::startPageCache();
+                    if (!$early) {
+                        $GLOBALS['_starcache_test_response_headers'][] = $policy;
+                    }
+                    StarResponseController::apply();
+                    if (!$early) {
+                        $filter = $GLOBALS['_starcache_test_template_filter'];
+                        self::assertIsCallable($filter);
+                        self::assertSame('template.php', $filter('template.php'));
+                    }
+                    self::assertSame([$policy, 'X-Cache: BYPASS'], $GLOBALS['_starcache_test_response_headers']);
+                    self::assertSame([], $GLOBALS['_starcache_wpcache']);
+                } finally {
+                    while (ob_get_level() > $level) {
+                        ob_end_clean();
+                    }
+                }
+            }
+        }
+    }
+
+    public function testPageBypassMonitorsLateCookiesAfterUpstreamPolicy(): void
+    {
+        $level = ob_get_level();
+        $GLOBALS['_starcache_test_response_headers'] = ['Cache-Control: public, max-age=600'];
+        $GLOBALS['_starcache_test_template_filter'] = null;
+        ob_start();
+        try {
+            StarPageCache::startPageCache();
+            $filter = $GLOBALS['_starcache_test_template_filter'];
+            self::assertIsCallable($filter);
+
+            StarResponseController::apply();
+            self::assertSame(
+                ['Cache-Control: public, max-age=600', 'X-Cache: BYPASS'],
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertSame('template.php', $filter('template.php'));
+
+            $GLOBALS['_starcache_test_response_headers'][] = 'Set-Cookie: session=private';
+            echo 'rendered page output';
+            ob_end_flush();
+
+            self::assertContains(
+                'Cache-Control: no-store, no-cache, must-revalidate',
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+            self::assertSame([], array_filter(
+                array_keys($GLOBALS['_starcache_wpcache']),
+                static fn ($key): bool => str_starts_with($key, 'starcache_page:')
+            ));
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+        }
+    }
+
+    public function testPageBypassRejectsPrivateAndIneligibleRequests(): void
+    {
+        foreach (['Set-Cookie: session=1', 'Cache-Control: private, max-age=600', 'request-cookie', 'post'] as $case) {
+            foreach ([true, false] as $early) {
+                StarResponseController::reset();
+                $GLOBALS['_starcache_test_response_headers'] = $early ? ['Cache-Control: public, max-age=600'] : [];
+                $GLOBALS['_starcache_test_template_filter'] = null;
+                $level = ob_get_level();
+                $reject = static function () use ($case): void {
+                    if ($case === 'request-cookie') {
+                        $_SERVER['HTTP_COOKIE'] = 'session=1';
+                    } elseif ($case === 'post') {
+                        $_SERVER['REQUEST_METHOD'] = 'POST';
+                    } else {
+                        $GLOBALS['_starcache_test_response_headers'][] = $case;
+                    }
+                };
+                try {
+                    if ($early) {
+                        $reject();
+                    }
+                    StarPageCache::startPageCache();
+                    if (!$early) {
+                        $GLOBALS['_starcache_test_response_headers'][] = 'Cache-Control: public, max-age=600';
+                        $reject();
+                    }
+                    StarResponseController::apply();
+                    if (!$early && is_callable($GLOBALS['_starcache_test_template_filter'])) {
+                        ($GLOBALS['_starcache_test_template_filter'])('template.php');
+                    }
+                    self::assertContains(
+                        'Cache-Control: no-store, no-cache, must-revalidate',
+                        $GLOBALS['_starcache_test_response_headers']
+                    );
+                    self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+                    self::assertNotContains(
+                        'Cache-Control: public, max-age=600',
+                        $GLOBALS['_starcache_test_response_headers']
+                    );
+                } finally {
+                    unset($_SERVER['HTTP_COOKIE']);
+                    $_SERVER['REQUEST_METHOD'] = 'GET';
+                    while (ob_get_level() > $level) {
+                        ob_end_clean();
+                    }
+                }
+            }
+        }
+    }
+
+    public function testPageBypassRejectsPrivateHeadersAfterApply(): void
+    {
+        $level = ob_get_level();
+        try {
+            StarPageCache::startPageCache();
+            $GLOBALS['_starcache_test_response_headers'][] = 'Cache-Control: public, max-age=600';
+            StarResponseController::apply();
+            $GLOBALS['_starcache_test_response_headers'][] = 'Set-Cookie: session=1';
+            $filter = $GLOBALS['_starcache_test_template_filter'];
+            self::assertIsCallable($filter);
+            self::assertSame('template.php', $filter('template.php'));
+            self::assertContains(
+                'Cache-Control: no-store, no-cache, must-revalidate',
+                $GLOBALS['_starcache_test_response_headers']
+            );
+            self::assertContains('X-Cache: BYPASS', $GLOBALS['_starcache_test_response_headers']);
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+        }
+    }
+
+    public function testPrivateRequestsCannotUseSharedHtml(): void
+    {
+        foreach (['HTTP_COOKIE', 'HTTP_AUTHORIZATION', 'HTTP_X_WP_NONCE'] as $header) {
+            $_SERVER[$header] = 'private';
+            try {
+                self::assertFalse(StarResponseController::isEligible());
+            } finally {
+                unset($_SERVER[$header]);
+            }
+        }
+    }
+
+    public function testLegacyFragmentsAreNotServedAfterNamespaceRotation(): void
+    {
+        foreach ([1, 2] as $blogId) {
+            $GLOBALS['_starcache_test_blog_id'] = $blogId;
+            $legacyKey = StarCacheKey::build('fragment|title', null, StarVersionStore::GROUP_OBJECTS);
+            $currentKey = StarCacheKey::build('fragment-v2|title', null, StarVersionStore::GROUP_OBJECTS);
+            self::assertTrue(StarCacheAdapter::set($legacyKey, 'personal', 300, 'starcache_frag'));
+
+            $level = ob_get_level();
+            ob_start();
+            try {
+                $hit = StarPageCache::getFragment('title');
+                if (!$hit) {
+                    echo 'public';
+                    StarPageCache::saveFragment('title');
+                }
+                $output = ob_get_contents();
+            } finally {
+                while (ob_get_level() > $level) {
+                    ob_end_clean();
+                }
+            }
+            self::assertFalse($hit);
+            self::assertSame('public', $output);
+            self::assertSame('public', StarCacheAdapter::get($currentKey, 'starcache_frag'));
+
+            ob_start();
+            try {
+                $hit = StarPageCache::getFragment('title');
+                $output = ob_get_contents();
+            } finally {
+                while (ob_get_level() > $level) {
+                    ob_end_clean();
+                }
+            }
+            self::assertTrue($hit);
+            self::assertSame('public', $output);
+            StarPageCache::deleteFragment('title');
+            self::assertFalse(StarCacheAdapter::get($currentKey, 'starcache_frag'));
+            self::assertSame('personal', StarCacheAdapter::get($legacyKey, 'starcache_frag'));
+        }
+        self::assertSame(0, $GLOBALS['_starcache_wp_cache_flush_calls']);
+    }
+
+    public function testPrivateFragmentCannotReplaceAnonymousFragment(): void
+    {
+        $level = ob_get_level();
+        try {
+            ob_start();
+            self::assertFalse(StarPageCache::getFragment('title'));
+            echo 'public';
+            StarPageCache::saveFragment('title');
+            self::assertSame('public', ob_get_clean());
+
+            $_COOKIE['session'] = 'private';
+            try {
+                ob_start();
+                self::assertFalse(StarPageCache::getFragment('title'));
+                echo 'personal';
+                StarPageCache::saveFragment('title');
+                self::assertSame('personal', ob_get_clean());
+            } finally {
+                unset($_COOKIE['session']);
+            }
+
+            ob_start();
+            self::assertTrue(StarPageCache::getFragment('title'));
+            self::assertSame('public', ob_get_clean());
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+        }
+    }
+
+    public function testResponsePrivacyHeadersPreventFragmentReadsAndWrites(): void
+    {
+        ob_start();
+        self::assertFalse(StarPageCache::getFragment('title'));
+        echo 'public';
+        StarPageCache::saveFragment('title');
+        self::assertSame('public', ob_get_clean());
+
+        foreach (
+            ['Set-Cookie: session=1', 'cache-control: PRIVATE', 'Cache-Control: no-store',
+            'CACHE-CONTROL: public, NO-CACHE'] as $header
+        ) {
+            $GLOBALS['_starcache_test_response_headers'] = [$header];
+            self::assertTrue(StarResponseController::hasPrivateResponseHeaders());
+            self::assertFalse(StarResponseController::canUseSharedCache());
+            ob_start();
+            self::assertFalse(StarPageCache::getFragment('title'));
+            echo 'personal';
+            StarPageCache::saveFragment('title');
+            self::assertSame('personal', ob_get_clean());
+        }
+
+        $GLOBALS['_starcache_test_response_headers'] = ['Cache-Control: public, max-age=300'];
+        self::assertFalse(StarResponseController::hasPrivateResponseHeaders());
+        ob_start();
+        self::assertTrue(StarPageCache::getFragment('title'));
+        self::assertSame('public', ob_get_clean());
+    }
+
+    public function testFragmentWriteRechecksResponsePrivacyAfterRendering(): void
+    {
+        foreach (['Set-Cookie: session=1', 'Cache-Control: private, no-store', 'Cache-Control: no-cache'] as $header) {
+            $GLOBALS['_starcache_test_response_headers'] = [];
+            ob_start();
+            self::assertFalse(StarPageCache::getFragment('late-header'));
+            echo 'personal';
+            $GLOBALS['_starcache_test_response_headers'] = [$header];
+            StarPageCache::saveFragment('late-header');
+            self::assertSame('personal', ob_get_clean());
+        }
+
+        $GLOBALS['_starcache_test_response_headers'] = [];
+        ob_start();
+        self::assertFalse(StarPageCache::getFragment('late-header'));
+        echo 'public';
+        StarPageCache::saveFragment('late-header');
+        self::assertSame('public', ob_get_clean());
     }
 
     public function testResponseControllerEligibleForHead(): void
@@ -942,6 +1406,191 @@ class UnitTests extends TestCase
     // StarCacheAdapter — add/flush safety behavior
     // =========================================================================
 
+    public function testMemcachedProbeDoesNotRequireWordPressPluggableFunctions(): void
+    {
+        self::assertFalse(function_exists('wp_generate_password'));
+        $keyMethod = new \ReflectionMethod(StarCacheAdapter::class, 'generateProbeKey');
+        $first = $keyMethod->invoke(null);
+        $second = $keyMethod->invoke(null);
+        self::assertMatchesRegularExpression('/^starcache_probe_[a-f0-9]+$/', $first);
+        self::assertNotSame($first, $second);
+
+        if (extension_loaded('memcached')) {
+            $probe = new \ReflectionMethod(StarCacheAdapter::class, 'tryMemcached');
+            self::assertIsBool($probe->invoke(null));
+        }
+    }
+
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testAdapterFallsBackWithoutPluggableFunctionsDuringBootstrap(): void
+    {
+        if (!extension_loaded('memcached')) {
+            self::markTestSkipped('Memcached extension is required.');
+        }
+        define('WP_REDIS_PORT', 1);
+        define('MEMCACHED_SERVERS', [['host' => '127.0.0.1', 'port' => 1]]);
+        define('MEMCACHE_SERVER_PORT', 1);
+        (new \ReflectionProperty(StarCacheAdapter::class, 'initialised'))->setValue(null, false);
+        self::assertFalse(function_exists('wp_generate_password'));
+        $log = tempnam(sys_get_temp_dir(), 'starcache-test-');
+        self::assertIsString($log);
+        $previousLog = ini_set('error_log', $log);
+        try {
+            StarCacheAdapter::init();
+            self::assertSame(StarCacheAdapter::BACKEND_WP, StarCacheAdapter::getBackend());
+        } finally {
+            if ($previousLog !== false) {
+                ini_set('error_log', $previousLog);
+            }
+            unlink($log);
+        }
+    }
+
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testNativeGlobalGroupsFollowActiveNetwork(): void
+    {
+        require_once dirname(__DIR__) . '/phpstan-bootstrap.php';
+        $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, new FakeRedisConnection());
+        $cacheClass = new \ReflectionClass(StarObjectCache::class);
+        $state = ['prefix' => 'test-prefix', 'generation' => 'test-generation', 'available' => true];
+        foreach ($state as $name => $value) {
+            $cacheClass->getProperty($name)->setValue(null, $value);
+        }
+        $cache = new StarObjectCache();
+        $groups = new \ReflectionProperty(\WP_Object_Cache::class, 'global_groups');
+        $groups->setValue($cache, ['custom' => true, 'users' => true]);
+        $scope = new \ReflectionMethod(StarObjectCache::class, 'scope');
+        unset($GLOBALS['current_site']);
+        self::assertSame('test-prefix:test-generation:network:1', $scope->invoke($cache, 'custom'));
+        define('SITE_ID_CURRENT_SITE', 7);
+        self::assertSame('test-prefix:test-generation:network:7', $scope->invoke($cache, 'custom'));
+        $GLOBALS['current_site'] = (object) ['id' => 1];
+        self::assertTrue($cache->set('key', 'network-one', 'custom'));
+        self::assertTrue($cache->set('key', 'shared-user', 'users'));
+        $GLOBALS['current_site'] = (object) ['id' => 2];
+        self::assertFalse($cache->get('key', 'custom'));
+        self::assertSame('shared-user', $cache->get('key', 'users'));
+        self::assertTrue($cache->set('key', 'network-two', 'custom'));
+        self::assertTrue($cache->flush_group('custom'));
+        self::assertFalse($cache->get('key', 'custom'));
+        $GLOBALS['current_site'] = (object) ['id' => 1];
+        self::assertSame('network-one', $cache->get('key', 'custom'));
+    }
+
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testNativeRecoveryWaitsAndReusesCommittedGeneration(): void
+    {
+        if (!function_exists('pcntl_fork') || !function_exists('stream_socket_pair')) {
+            self::markTestSkipped('Process control and socket pairs are required.');
+        }
+        require_once dirname(__DIR__) . '/phpstan-bootstrap.php';
+        $marker = WP_CONTENT_DIR . '/cache/.starcache-offline';
+        if (is_file($marker)) {
+            self::markTestSkipped('An outage marker already exists.');
+        }
+        if (!is_dir(dirname($marker))) {
+            mkdir(dirname($marker), 0755, true);
+        }
+        $lock = fopen($marker . '.lock', 'c');
+        self::assertIsResource($lock);
+        if (!flock($lock, LOCK_EX | LOCK_NB)) {
+            fclose($lock);
+            self::markTestSkipped('The recovery lock is already in use.');
+        }
+        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        self::assertIsArray($sockets);
+        $redis = new FakeRedisConnection();
+        $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, $redis);
+        $GLOBALS['table_prefix'] = 'wp_';
+        $salt = defined('WP_CACHE_KEY_SALT') ? WP_CACHE_KEY_SALT : '';
+        $prefix = 'scwp:' . hash('sha256', DB_NAME . ':wp_:' . $salt);
+        $redis->set($prefix, 'committed-generation');
+        $pid = pcntl_fork();
+        self::assertNotSame(-1, $pid);
+        if ($pid === 0) {
+            fclose($sockets[0]);
+            fclose($lock);
+            $healthy = StarObjectCache::prepare() ? StarObjectCache::generation() : 'failed';
+            fwrite($sockets[1], $healthy . "\n");
+            fgets($sockets[1]);
+            $result = StarObjectCache::prepare() ? StarObjectCache::generation() : 'failed';
+            fwrite($sockets[1], $result . "\n");
+            fclose($sockets[1]);
+            exit(0);
+        }
+        fclose($sockets[1]);
+        try {
+            stream_set_timeout($sockets[0], 5);
+            self::assertSame("committed-generation\n", fgets($sockets[0]));
+            touch($marker);
+            fwrite($sockets[0], "recover\n");
+            $read = [$sockets[0]];
+            $write = null;
+            $except = null;
+            self::assertSame(0, stream_select($read, $write, $except, 0, 300000));
+            unlink($marker);
+            flock($lock, LOCK_UN);
+            self::assertSame("committed-generation\n", fgets($sockets[0]));
+        } finally {
+            @unlink($marker);
+            flock($lock, LOCK_UN);
+            fclose($lock);
+            fclose($sockets[0]);
+            pcntl_waitpid($pid, $status);
+        }
+        touch($marker);
+        self::assertTrue(StarObjectCache::prepare());
+        $generation = StarObjectCache::generation();
+        self::assertNotSame('committed-generation', $generation);
+        self::assertFileDoesNotExist($marker);
+        self::assertTrue(StarObjectCache::prepare());
+        self::assertSame($generation, StarObjectCache::generation());
+        self::assertFileExists($marker . '.lock');
+    }
+
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testNativeFallbackMutationsReassertOutageMarker(): void
+    {
+        require_once dirname(__DIR__) . '/phpstan-bootstrap.php';
+        $marker = WP_CONTENT_DIR . '/cache/.starcache-offline';
+        if (is_file($marker)) {
+            self::markTestSkipped('An outage marker already exists.');
+        }
+        if (!is_dir(dirname($marker))) {
+            mkdir(dirname($marker), 0755, true);
+        }
+
+        StarObjectCache::markUnavailable();
+        $cache = new StarObjectCache();
+        $mutations = [
+            static fn () => $cache->set('key', 'value'),
+            static fn () => $cache->add('key', 'value'),
+            static fn () => $cache->replace('key', 'value'),
+            static fn () => $cache->delete('key'),
+            static fn () => $cache->incr('key'),
+            static fn () => $cache->decr('key'),
+            static fn () => $cache->flush(),
+            static fn () => $cache->flushSite(),
+            static fn () => $cache->flush_group('group'),
+        ];
+
+        try {
+            self::assertFalse($cache->flushSite());
+            self::assertFalse($cache->flush());
+            foreach ($mutations as $mutate) {
+                @unlink($marker);
+                $mutate();
+                self::assertFileExists($marker);
+            }
+        } finally {
+            @unlink($marker);
+        }
+    }
+
     public function testAdapterAddStoresOnlyWhenAbsentInWpFallback(): void
     {
         $this->assertTrue(StarCacheAdapter::add('adapter_add', 'first', 30, 'group'));
@@ -1185,6 +1834,79 @@ class UnitTests extends TestCase
     // =========================================================================
     // Version invalidation — no backend flush
     // =========================================================================
+
+    public function testFailedInvalidationDoesNotAnnouncePurge(): void
+    {
+        $reject = new class extends FakeRedisConnection {
+            public function set($key, $value, $options = null): bool
+            {
+                return false;
+            }
+        };
+        $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, $reject);
+        $post = new \WP_Post(42);
+        StarPageCache::purgeOnSave(42, $post);
+        self::assertNotContains('starcache_after_purge', $GLOBALS['_starcache_test_actions']);
+        self::assertNotContains('starcache_version_bumped', $GLOBALS['_starcache_test_actions']);
+        self::assertFalse(StarVersionStore::bumpAll());
+
+        $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, new FakeRedisConnection());
+        StarPageCache::purgeOnSave(42, $post);
+        self::assertContains('starcache_after_purge', $GLOBALS['_starcache_test_actions']);
+    }
+
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testRuntimeFallbackDoesNotReportPurgeWhenMemcacheIsConfigured(): void
+    {
+        define('MEMCACHE_SERVER_PORT', 11211);
+        $this->resetAdapterToWpFallback();
+        $post = new \WP_Post(42);
+        $log = tempnam(sys_get_temp_dir(), 'starcache-');
+        self::assertIsString($log);
+        $previousLog = ini_set('error_log', $log);
+        try {
+            StarPageCache::purgeOnSave(42, $post);
+
+            self::assertSame('runtime', StarCacheAdapter::getBackendCapabilities()['wp_object_cache_mode']);
+            self::assertNotContains('starcache_after_purge', $GLOBALS['_starcache_test_actions']);
+            self::assertStringContainsString(
+                'Post invalidation incomplete for post 42',
+                (string) file_get_contents($log)
+            );
+        } finally {
+            if ($previousLog !== false) {
+                ini_set('error_log', $previousLog);
+            }
+            unlink($log);
+        }
+    }
+
+    public function testFailedRememberWriteReturnsComputedValueAndLogsWithoutPayload(): void
+    {
+        $reject = new class extends FakeRedisConnection {
+            public function setEx($key, $expiration, $value): bool
+            {
+                return false;
+            }
+        };
+        $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, $reject);
+        $log = tempnam(sys_get_temp_dir(), 'starcache-');
+        self::assertNotFalse($log);
+        $previous = ini_set('error_log', $log);
+        try {
+            $cache = new StarCache();
+            $value = $cache->star_remember('private-key', static fn() => 'private-value', 60);
+            self::assertSame('private-value', $value);
+            self::assertFalse($cache->star_getCachedData('private-key'));
+            $messages = file_get_contents($log);
+            self::assertStringContainsString('Remember write failed', $messages);
+            self::assertStringNotContainsString('private-', $messages);
+        } finally {
+            ini_set('error_log', (string) $previous);
+            unlink($log);
+        }
+    }
 
     public function testVersionBumpInvalidatesWithoutBackendFlush(): void
     {

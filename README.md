@@ -46,6 +46,23 @@ require_once WP_CONTENT_DIR . '/mu-plugins/starcache.php';
 
 ---
 
+## Native WordPress object caching
+
+For the standard MU layout with PhpRedis and Redis 6+ (counter TTL support), configure
+Redis in wp-config.php before WordPress loads. From the WordPress root, with no
+other object cache drop-in installed, run
+
+```sh
+test ! -e wp-content/object-cache.php && cp -n wp-content/mu-plugins/starcache/object-cache.php wp-content/object-cache.php
+wp eval 'var_dump(wp_using_ext_object_cache(), get_class($GLOBALS["wp_object_cache"]));'
+```
+
+Check for true and StarCache\StarObjectCache. Refresh the copy when updating the
+MU package. Remove only this copy to disable native caching. Flush StarCache when
+switching implementations. Use distinct WP_CACHE_KEY_SALT values for installations
+sharing Redis with identical database names and table prefixes. Keep wp-content/cache
+writable and shared by PHP workers for outage recovery.
+
 ## Optional Configuration (wp-config.php)
 
 ```php

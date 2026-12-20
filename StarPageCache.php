@@ -64,6 +64,10 @@ class StarPageCache
     /** @var string|null Cache key for the page currently being buffered. */
     private static ?string $currentPageKey = null;
 
+    private static ?int $bufferLevel = null;
+
+    private static bool $servingHit = false;
+
     // -------------------------------------------------------------------------
     // Full-page cache
     // -------------------------------------------------------------------------
@@ -76,27 +80,43 @@ class StarPageCache
      */
     public static function startPageCache(): void
     {
-        if (!StarResponseController::isEligible()) {
-            // Signal to downstream observers (CDN, ops tools) that this response
-            // was not eligible for the page cache.
-            if (!headers_sent()) {
-                header('X-Cache: BYPASS');
-            }
+        if (!StarResponseController::isEligible() || StarResponseController::hasPrivateResponseHeaders()) {
+            StarResponseController::bypassRequest();
             return;
         }
 
-        $key = self::buildPageKey();
-
-        // Serve from cache if available
-        $cached = StarCacheAdapter::get($key, self::GROUP_PAGE);
-        if ($cached !== false && is_array($cached)) {
-            self::serveCachedPage($cached);
-            exit;
+        if (StarResponseController::upstreamHeadersExist()) {
+            StarResponseController::bypassPreservingUpstream();
         }
 
-        // Begin buffering so capturePageOutput() is called at shutdown
-        self::$currentPageKey = $key;
-        ob_start([self::class, 'capturePageOutput']);
+        // Keep buffering at init, but allow routing and access checks to finish
+        // before a hit can terminate WordPress. REST and redirects never select a template.
+        $key = self::buildPageKey();
+        if (ob_start([self::class, 'capturePageOutput'])) {
+            self::$bufferLevel = ob_get_level();
+        }
+        add_filter('template_include', static function (string $template) use ($key): string {
+            if (!StarResponseController::canSharePage()) {
+                if (!StarResponseController::isEligible() || StarResponseController::hasPrivateResponseHeaders()) {
+                    StarResponseController::bypassRequest();
+                } elseif (StarResponseController::hadUpstreamHeadersBeforeApply()) {
+                    StarResponseController::bypassPreservingUpstream();
+                } else {
+                    StarResponseController::doNotCache();
+                }
+                return $template;
+            }
+            $cached = StarCacheAdapter::get($key, self::GROUP_PAGE);
+            if (is_array($cached) && is_string($cached['html'] ?? null)) {
+                if (self::serveCachedPage($cached)) {
+                    exit;
+                }
+                StarResponseController::doNotCache();
+                return $template;
+            }
+            self::$currentPageKey = $key;
+            return $template;
+        }, PHP_INT_MAX);
     }
 
     /**
@@ -106,90 +126,129 @@ class StarPageCache
      * responsibility, which runs on the 'send_headers' / 'wp' action.
      *
      * @param string $html  The complete page HTML.
+     * @param int    $phase Output handler phase.
      * @return string       The same HTML (unmodified).
      */
-    public static function capturePageOutput(string $html): string
+    public static function capturePageOutput(string $html, int $phase): string
     {
+        if (
+            self::$servingHit || ($phase & PHP_OUTPUT_HANDLER_CLEAN) !== 0
+        ) {
+            return $html;
+        }
+
+        if (($phase & PHP_OUTPUT_HANDLER_FINAL) === 0) {
+            self::$currentPageKey = null;
+            StarResponseController::doNotCache();
+            return $html;
+        }
+
         if (self::$currentPageKey === null || strlen(trim($html)) < 10) {
-            return $html;
-        }
-
-        // Only cache successful, non-redirect responses.
-        // http_response_code() can return false in CLI / before headers are sent;
-        // treat that as 200 (cacheable) to avoid skipping valid buffered output.
-        $statusCode = http_response_code();
-        if ($statusCode !== false && $statusCode !== 200) {
-            return $html;
-        }
-
-        // Do not cache responses that carry a Location header (redirects that
-        // PHP already sent before the output buffer flushed).
-        $headers = self::collectSafeHeaders();
-        foreach ($headers as $h) {
-            if (stripos($h, 'Location:') === 0) {
-                return $html;
+            if (StarResponseController::hasPrivateResponseHeaders()) {
+                StarResponseController::doNotCache();
             }
-        }
-
-        // Do not cache when another plugin/framework set Cache-Control or Expires
-        // BEFORE StarResponseController ran. We check the state captured at apply()
-        // time rather than calling upstreamHeadersExist() directly, because by the
-        // time this ob callback fires (PHP shutdown), StarCache's own Cache-Control
-        // header is already in headers_list() — a direct check would always return
-        // true and prevent any page from being stored.
-        if (StarResponseController::hadUpstreamHeadersBeforeApply()) {
             return $html;
         }
 
-        // Final eligibility gate immediately before persist so any late request
-        // state changes (method flags, auth state, bypass filters) are respected.
-        if (!StarResponseController::isEligible()) {
+        // Recheck status, redirects and late privacy headers after rendering.
+        if (!StarResponseController::canSharePage()) {
+            StarResponseController::doNotCache();
             return $html;
         }
 
         $filteredTtl = apply_filters('starcache_page_ttl', self::TTL_PAGE);
         $ttl         = is_numeric($filteredTtl) ? (int) $filteredTtl : self::TTL_PAGE;
-        $payload = ['html' => $html, 'headers' => $headers, 'time' => time()];
+        $payload = [
+            'html' => $html,
+            'time' => time(),
+            'headers' => self::contentHeaders(headers_list()),
+        ];
 
-        StarCacheAdapter::set(self::$currentPageKey, $payload, $ttl, self::GROUP_PAGE);
-
-        // Emit cache-tag header for targeted CDN/Varnish purging
-        self::sendCacheTags();
-
-        // Signal to downstream observers that this response was a cache miss
-        // (freshly generated and stored).
-        if (!headers_sent()) {
-            header('X-Cache: MISS');
+        if (!StarCacheAdapter::set(self::$currentPageKey, $payload, $ttl, self::GROUP_PAGE)) {
+            error_log('[StarCache] Page cache write failed.');
+            StarResponseController::doNotCache();
+            return $html;
         }
+        self::sendCacheTags();
 
         return $html;
     }
 
     /**
-     * Serve a previously cached page, replaying its safe headers.
+     * Validate on both write and read, including payloads from older versions.
+     * @param array<mixed> $headers
+     * @return list<string>
+     */
+    private static function contentHeaders(array $headers): array
+    {
+        $safe = [];
+        foreach ($headers as $line) {
+            if (!is_string($line) || preg_match('/[\x00-\x1f\x7f]/', $line)) {
+                continue;
+            }
+            if (
+                preg_match('/^(?:content-language|x-robots-tag):/i', $line)
+                || preg_match('~^content-type: *text/html(?:; *charset=[a-z0-9._-]+)?$~i', $line)
+                || preg_match('/^vary: *(?:cookie, *)?accept-encoding *$/i', $line)
+                || preg_match('~^link: *<[^?@<>]+>; *rel="?canonical"?$~i', $line)
+            ) {
+                $safe[] = $line;
+            }
+        }
+        return $safe;
+    }
+
+    /**
+     * Serve cached HTML using the current request's headers.
      *
      * @param array<mixed,mixed> $cached  Payload stored by capturePageOutput().
      */
-    private static function serveCachedPage(array $cached): void
+    private static function serveCachedPage(array $cached): bool
     {
-        if (!headers_sent()) {
-            $headers = $cached['headers'] ?? [];
-            if (is_array($headers)) {
-                foreach ($headers as $header) {
-                    if (is_string($header)) {
-                        header($header);
-                    }
-                }
-            }
-            // Response controller applies Cache-Control; tag header goes here
-            StarResponseController::apply();
-            self::sendCacheTags();
-
-            // Override X-Cache to indicate a cache HIT
-            header('X-Cache: HIT');
+        $level = self::$bufferLevel;
+        if ($level === null || ob_get_level() < $level) {
+            return false;
         }
+        // Leave the entire stack intact when a plugin owns a non-removable buffer.
+        $buffers = array_slice(ob_get_status(true), $level - 1);
+        if (($buffers[0]['name'] ?? '') !== self::class . '::capturePageOutput') {
+            return false;
+        }
+        foreach ($buffers as $buffer) {
+            if (($buffer['flags'] & PHP_OUTPUT_HANDLER_REMOVABLE) === 0) {
+                return false;
+            }
+        }
+        while (ob_get_level() >= $level) {
+            if (!ob_end_clean()) {
+                return false;
+            }
+        }
+        if (
+            StarResponseController::hasPrivateResponseHeaders()
+            || !StarResponseController::canSharePage()
+        ) {
+            self::$currentPageKey = null;
+            StarResponseController::doNotCache();
+            return false;
+        }
+        self::$servingHit = true;
+        self::$bufferLevel = null;
+        // Keep any policy or metadata already emitted by this request.
+        $current = [];
+        foreach (headers_list() as $line) {
+            $current[strtolower(explode(':', $line, 2)[0])] = true;
+        }
+        foreach (self::contentHeaders(is_array($cached['headers'] ?? null) ? $cached['headers'] : []) as $line) {
+            if (!isset($current[strtolower(explode(':', $line, 2)[0])])) {
+                header($line, false);
+            }
+        }
+        StarResponseController::hit();
+        self::sendCacheTags();
         $html = $cached['html'] ?? '';
         echo is_string($html) ? $html : '';
+        return true;
     }
 
     // -------------------------------------------------------------------------
@@ -213,6 +272,10 @@ class StarPageCache
      */
     public static function getFragment(string $name): bool
     {
+        if (!StarResponseController::canUseSharedCache()) {
+            ob_start();
+            return false;
+        }
         $key    = self::buildFragmentKey($name);
         $cached = StarCacheAdapter::get($key, self::GROUP_FRAG);
 
@@ -239,7 +302,12 @@ class StarPageCache
         }
 
         $key = self::buildFragmentKey($name);
-        StarCacheAdapter::set($key, $output, $ttl, self::GROUP_FRAG);
+        if (
+            StarResponseController::canUseSharedCache()
+            && !StarCacheAdapter::set($key, $output, $ttl, self::GROUP_FRAG)
+        ) {
+            error_log('[StarCache] Fragment cache write failed.');
+        }
         echo $output;
     }
 
@@ -279,21 +347,44 @@ class StarPageCache
 
         // Version bump makes ALL pages/fragments built with the old version
         // unreachable – no need to enumerate individual keys.
-        StarVersionStore::bump(StarVersionStore::GROUP_PAGES);
-        StarVersionStore::bump(StarVersionStore::GROUP_OBJECTS);
+        $pages = StarVersionStore::bump(StarVersionStore::GROUP_PAGES);
+        $objects = StarVersionStore::bump(StarVersionStore::GROUP_OBJECTS);
+        $purged = $pages > 0 && $objects > 0;
+
+        // A runtime-only fallback cannot invalidate the disconnected persistent cache.
+        $hasPersistentBackend = defined('WP_REDIS_HOST')
+            || defined('WP_REDIS_PORT')
+            || extension_loaded('redis')
+            || class_exists('\Predis\Client')
+            || defined('MEMCACHED_SERVERS')
+            || extension_loaded('memcached')
+            || defined('MEMCACHE_SERVER_HOST')
+            || defined('MEMCACHE_SERVER_PORT')
+            || extension_loaded('memcache');
+        if (
+            $hasPersistentBackend
+            && StarCacheAdapter::getBackend() === StarCacheAdapter::BACKEND_WP
+            && StarCacheAdapter::getBackendCapabilities()['wp_object_cache_mode'] === 'runtime'
+        ) {
+            $purged = false;
+        }
 
         // Send Varnish PURGE for the specific URL as well (edge cache)
         if (self::isVarnishEnabled()) {
             $url = function_exists('get_permalink') ? get_permalink($postId) : null;
             if ($url) {
-                self::varnishPurge($url);
+                $purged = self::varnishPurge($url) && $purged;
             }
             $homeUrl = function_exists('home_url') ? home_url('/') : null;
             if ($homeUrl) {
-                self::varnishPurge($homeUrl);
+                $purged = self::varnishPurge($homeUrl) && $purged;
             }
         }
 
+        if (!$purged) {
+            self::logMessage('Post invalidation incomplete for post ' . $postId . '. Retry the flush after recovery.');
+            return;
+        }
         do_action('starcache_after_purge', $postId, $post);
     }
 
@@ -362,22 +453,7 @@ class StarPageCache
      */
     public static function sendCacheTags(): void
     {
-        if (headers_sent()) {
-            return;
-        }
-
-        if (!function_exists('is_singular') || !function_exists('is_archive')) {
-            return;
-        }
-
-        if (is_singular()) {
-            $postId = function_exists('get_queried_object_id') ? get_queried_object_id() : 0;
-            if ($postId) {
-                header('X-Cache-Tags: post-' . (int) $postId);
-            }
-        } elseif (is_archive() || is_home() || is_front_page()) {
-            header('X-Cache-Tags: archive');
-        }
+        StarResponseController::sendCacheTags();
     }
 
     /**
@@ -385,15 +461,15 @@ class StarPageCache
      *
      * @param string $url
      */
-    private static function varnishPurge(string $url): void
+    private static function varnishPurge(string $url): bool
     {
         $host = defined('VARNISH_HOST') ? VARNISH_HOST : self::VARNISH_HOST;
         $port = defined('VARNISH_PORT') ? (int) VARNISH_PORT : self::VARNISH_PORT;
 
         $parsed      = wp_parse_url($url);
         if (!is_array($parsed)) {
-            self::logMessage('Varnish PURGE skipped: malformed URL – ' . $url);
-            return;
+            self::logMessage('Varnish PURGE skipped: malformed URL.');
+            return false;
         }
         $path        = ($parsed['path'] ?? '/');
         $requestHost = 'localhost';
@@ -422,8 +498,15 @@ class StarPageCache
         $response = wp_remote_request($purgeUrl, $args);
 
         if ($response instanceof \WP_Error) {
-            self::logMessage('Varnish PURGE failed for ' . $url . ': ' . $response->get_error_message());
+            self::logMessage('Varnish PURGE transport failed.');
+            return false;
         }
+        $status = wp_remote_retrieve_response_code($response);
+        if (!is_numeric($status) || $status < 200 || $status >= 300) {
+            self::logMessage('Varnish PURGE failed with HTTP status ' . (int) $status);
+            return false;
+        }
+        return true;
     }
 
     // -------------------------------------------------------------------------
@@ -447,7 +530,7 @@ class StarPageCache
      */
     private static function buildPageKeyFromUrl(string $url): string
     {
-        return StarCacheKey::build('page|' . $url, null, StarVersionStore::GROUP_PAGES);
+        return StarCacheKey::build('page-v2|' . $url, null, StarVersionStore::GROUP_PAGES);
     }
 
     /**
@@ -457,7 +540,7 @@ class StarPageCache
      */
     private static function buildFragmentKey(string $name): string
     {
-        return StarCacheKey::build('fragment|' . $name, null, StarVersionStore::GROUP_OBJECTS);
+        return StarCacheKey::build('fragment-v2|' . $name, null, StarVersionStore::GROUP_OBJECTS);
     }
 
     // -------------------------------------------------------------------------
@@ -474,39 +557,6 @@ class StarPageCache
         $uri    = self::currentRequestUri();
 
         return $scheme . '://' . $host . $uri;
-    }
-
-    /**
-     * Collect headers that are safe to replay from cache (skip Set-Cookie, etc.).
-     *
-     * @return string[]
-     */
-    private static function collectSafeHeaders(): array
-    {
-        if (!function_exists('headers_list')) {
-            return [];
-        }
-
-        // Skip headers that StarResponseController owns (to avoid duplicates on replays),
-        // plus headers that must never be cached.
-        $skip = [
-            'set-cookie',
-            'cache-control',
-            'vary',
-            'x-cache',
-            'x-cache-tags',
-            'x-starcache-context',
-        ];
-        $safe = [];
-
-        foreach (headers_list() as $header) {
-            $lower = strtolower(explode(':', $header, 2)[0]);
-            if (!in_array($lower, $skip, true)) {
-                $safe[] = $header;
-            }
-        }
-
-        return $safe;
     }
 
     /**

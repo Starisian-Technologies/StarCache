@@ -102,6 +102,19 @@ Given a normal WordPress request, the following hook order MUST hold:
 `starcache.php`; not currently covered by an automated integration test
 (see Current state).
 
+Buffering starts at init. Hits wait until template selection so routing and
+access checks can run; buffered output is discarded before replaying a hit.
+Cookie and credential requests bypass sharing. Storage
+requires a successful HTML response with public policy after rendering.
+Eligible responses with an upstream `Cache-Control` or `Expires` policy bypass
+page storage without changing that policy; private or ineligible requests
+receive a no-store policy instead.
+Fragment reads and writes also bypass the shared cache when the current
+response has a `Set-Cookie` header or a `Cache-Control` directive of `private`,
+`no-store`, or `no-cache`; the response headers are checked on each operation.
+The CLI reports an incomplete flush if persistent invalidation or asset
+removal fails.
+
 ### AC-002 — MU-plugin release layout
 
 The release archive MUST place the WordPress-discoverable `starcache.php`
@@ -201,6 +214,8 @@ Dev-only: `phpunit/phpunit ^10.0`, `squizlabs/php_codesniffer ^3.9`,
 - Authenticated requests MUST NOT receive cached responses
   (`StarCacheContext::shouldBypass()`); the auth dimension is excluded
   from the context hash so it can never leak into a cache key.
+- Fragment keys use the `fragment-v2|` namespace, leaving pre-upgrade
+  `fragment|` entries unreachable to shared-cache reads.
 - Global backend flush (`StarCacheAdapter::flush()`) is disabled by
   default; requires `STARCACHE_ALLOW_DANGEROUS_FLUSH` to enable, and is
   documented as dev/test tooling only, never a production invalidation
@@ -277,3 +292,26 @@ this point and should be updated separately to mark the item complete.
   and the current codebase (v2.1.1). Status set to `review`; proposed to
   the spec registry for canonical promotion. Fixed `owner` handle and
   OQ numbering gap (`OQ-003`/`OQ-004` restored).
+
+### Optional WordPress object-cache.php
+
+WordPress loads this drop-in before the MU loader. It reuses the adapter's PhpRedis
+connection. WordPress supplies bulk operations through cache-compat.php. Blog keys
+follow switch_to_blog(). Custom global groups share the current network. Core user
+and network lookup groups span the installation, and WordPress includes the network
+ID in site-options keys. Nonpersistent groups stay in core's request-local cache.
+Persistent reads also use a request-local value cache scoped by blog or global
+group. Forced reads bypass it; writes, deletes, counters, and flushes evict the
+affected local entries.
+
+Group, site and installation flushes rotate namespace tokens without clearing other
+Redis applications. Zero TTL entries use a one-day retention bound for discarded
+generations. Explicit positive TTLs take precedence. If Redis is unreachable at
+startup, core handles requests locally. On reconnection, recovery workers serialize
+the installation generation rotation using a persistent lock file beside the outage
+marker. If the lock cannot be acquired, they reuse the current generation without
+rotation. Mutations made by either startup or runtime local fallback reassert the
+marker under that same lock, so overlapping offline edits trigger another generation
+rotation. Ensure PHP-FPM and WP-CLI can write to the cache directory and lock file;
+flush manually after recovery if locking or marker writes failed. Check PHP logs
+for marker write failures.

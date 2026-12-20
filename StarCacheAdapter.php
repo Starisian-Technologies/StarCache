@@ -505,6 +505,15 @@ class StarCacheAdapter
     // Backend detection
     // -------------------------------------------------------------------------
 
+    private static function generateProbeKey(): string
+    {
+        try {
+            return 'starcache_probe_' . bin2hex(random_bytes(8));
+        } catch (\Throwable) {
+            return 'starcache_probe_' . str_replace('.', '', uniqid('', true));
+        }
+    }
+
     private static function tryRedis(): bool
     {
         if (!extension_loaded('redis')) {
@@ -519,15 +528,18 @@ class StarCacheAdapter
         $redis = new \Redis();
 
         if (!@$redis->connect($host, $port, 1.0)) {
+            self::logMessage('Redis connection failed.');
             return false;
         }
 
         if ($password && !$redis->auth($password)) {
+            self::logMessage('Redis authentication failed.');
             return false;
         }
 
-        if ($database !== 0) {
-            $redis->select($database);
+        if ($database !== 0 && !$redis->select($database)) {
+            self::logMessage('Redis database selection failed.');
+            return false;
         }
 
         self::$connection     = $redis;
@@ -604,7 +616,7 @@ class StarCacheAdapter
         }
 
         // Verify connectivity via a trivial set/get
-        $testKey = 'starcache_probe_' . wp_generate_password(8, false);
+        $testKey = self::generateProbeKey();
         $memcached->set($testKey, 1, 5);
         if ($memcached->getResultCode() !== \Memcached::RES_SUCCESS) {
             return false;
@@ -702,6 +714,9 @@ class StarCacheAdapter
 
     private static function detectWpObjectCacheMode(): string
     {
+        if (($GLOBALS['wp_object_cache'] ?? null) instanceof StarObjectCache && StarObjectCache::generation() === '') {
+            return 'runtime';
+        }
         if (function_exists('wp_using_ext_object_cache') && wp_using_ext_object_cache()) {
             return 'persistent';
         }
@@ -763,17 +778,19 @@ class StarCacheAdapter
 
     private static function logError(string $context, Exception $e): void
     {
+        // Driver messages may contain connection details.
+        $e = new \RuntimeException($context . ' (' . $e::class . ')');
         if (class_exists('\StarExceptionHandler')) {
             $logger = \StarExceptionHandler::star_getInstance();
             $logger->star_handleException($e);
         } else {
-            error_log("[StarCache] {$context}: {$e->getMessage()}");
+            error_log('[StarCache] ' . $e->getMessage());
         }
     }
 
     private static function logMessage(string $message): void
     {
         $exception = new \RuntimeException($message);
-        self::logError('StarCacheAdapter', $exception);
+        self::logError($message, $exception);
     }
 }
