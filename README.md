@@ -65,6 +65,11 @@ writable and shared by PHP workers for outage recovery.
 
 ## Optional Configuration (wp-config.php)
 
+**Security requirement:** cached values are unserialized with objects restored, as in
+WordPress's own object cache. Only trusted application servers may write to Redis,
+Memcached or Memcache. Keep the backend on a private network and use authentication
+where it is supported. Anyone who can write to it could run code on the site.
+
 ```php
 // Redis
 define('WP_REDIS_HOST',     '127.0.0.1');

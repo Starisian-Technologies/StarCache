@@ -131,6 +131,10 @@ missing file rather than an unqualified `require_once` warning.
 Adapter reads restore the stored type, objects included. A payload that can no
 longer be restored is a miss.
 
+Deployment prerequisite: only trusted application servers may write to the
+cache backend, because restoring objects from an attacker's payload could run
+code.
+
 ## Data model
 
 StarCache stores no data in the WordPress database (no options, no
