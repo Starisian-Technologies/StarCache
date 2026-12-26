@@ -1,5 +1,23 @@
 <?php
 
+/************************************************************************
+ * STARISIAN TECHNOLOGIES PROPRIETARY AND CONFIDENTIAL
+ * __________________
+ *
+ * Copyright © 2026 Starisian Technologies (Max Barrett)
+ * All Rights Reserved.
+ *
+ * NOTICE: All information, technical concepts, and intellectual property
+ * contained herein are, and remain the property of Starisian Technologies.
+ * This material is protected by trade secret, copyright, and patent law.
+ *
+ * Access to this software is granted strictly under the terms of a
+ * Starisian Technologies Service Agreement, Commercial License, or
+ * Employment Agreement. Dissemination, reproduction, or reverse
+ * engineering of this material is strictly forbidden unless prior
+ * written permission is obtained from Starisian Technologies.
+ ************************************************************************/
+
 declare(strict_types=1);
 
 namespace StarCache;
@@ -39,8 +57,7 @@ if (!defined('ABSPATH')) {
  *
  * @package StarCache
  * @author  MaximillianGroup (Max Barrett) <maximilliangroup@gmail.com>
- * @version 2.1.1
- * @license Apache 2.0
+ * @license Proprietary, see LICENSE.md
  */
 class StarResponseController
 {
@@ -275,6 +292,19 @@ class StarResponseController
         return $public && http_response_code() === 200;
     }
 
+    /**
+     * Mark the response as not cacheable when StarCache has already declared it
+     * public, or when it carries private headers. An upstream policy that
+     * StarCache did not write is left unchanged.
+     */
+    public static function withdrawPublicPolicy(): void
+    {
+        $ownPolicy = self::$applied && !self::$bypassRequested && self::$hadUpstreamHeaders === false;
+        if ($ownPolicy || self::hasPrivateResponseHeaders()) {
+            self::doNotCache();
+        }
+    }
+
     public static function sendCacheTags(): void
     {
         if (headers_sent()) {
@@ -292,6 +322,24 @@ class StarResponseController
             }
         } elseif (is_archive() || is_home() || is_front_page()) {
             header('X-Cache-Tags: archive');
+        }
+    }
+
+    /**
+     * Replay stored content headers, keeping any that this request already set.
+     *
+     * @param list<string> $headers Validated header lines.
+     */
+    public static function replayHeaders(array $headers): void
+    {
+        $current = [];
+        foreach (headers_list() as $line) {
+            $current[strtolower(explode(':', $line, 2)[0])] = true;
+        }
+        foreach ($headers as $line) {
+            if (!isset($current[strtolower(explode(':', $line, 2)[0])])) {
+                header($line, false);
+            }
         }
     }
 

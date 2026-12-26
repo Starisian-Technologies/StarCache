@@ -4,7 +4,7 @@ StarCache --- Technical Specification
 sparxstar-starcache (Starisian Technologies)
 ============================================
 
-Version 2.1.1 | Starisian Technologies | Apache 2.0
+Starisian Technologies | Proprietary, see LICENSE.md
 
 * * * * *
 
@@ -568,7 +568,7 @@ Hard rules
 
 * * * * *
 
-Hardening checklist (current state --- v2.1.1)
+Hardening checklist (current state)
 --------------------------------------------
 
 These items are from the architectural review. Each must be resolved before v3.0 release.

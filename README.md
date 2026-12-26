@@ -85,8 +85,9 @@ define('VARNISH_PORT', 6081);
 define('STARCACHE_ASSET_DIR', WP_CONTENT_DIR . '/cache/starcache/assets');
 define('STARCACHE_ASSET_URL', WP_CONTENT_URL . '/cache/starcache/assets');
 
-// Set to false to disable asset minification
-define('STARCACHE_MINIFY', true);
+// Asset minification is off by default. Opting in is not recommended: the CSS
+// pass can corrupt URLs, calc() and relative font/image paths.
+define('STARCACHE_MINIFY', false);
 ```
 
 ---
@@ -216,7 +217,7 @@ invalidate via version bumping plus edge/cache-layer purge flows instead of back
 | `starcache_query_ttl` | Override the WP_Query cache TTL (default `300` seconds). |
 | `starcache_cache_query` | Return `false` to prevent a specific `WP_Query` from being cached. |
 | `starcache_varnish_enabled` | Return `true` to force-enable Varnish headers without defining `VARNISH_HOST`. |
-| `starcache_minify_enabled` | Return `false` to disable asset minification at runtime. |
+| `starcache_minify_enabled` | Return `true` to enable asset minification at runtime (default `false`). |
 | `starcache_after_purge` | Fired after a page is purged; receives `$postId` and `$post`. |
 | `starcache_after_query_invalidate` | Fired after query caches are invalidated; receives `$postId`. |
 
@@ -241,13 +242,14 @@ composer install
 
 ## License
 
-StarCache is released under the [Apache 2.0 License](LICENSE).
+StarCache is proprietary software of Starisian Technologies. It is not open source.
+See [LICENSE.md](LICENSE.md) for the full terms.
 
 ## Contributing
 
-Contributions are welcome! Please see [CONTRIBUTING.md](contributing.md) for details.
+Public contributions are not accepted. See [contributing.md](contributing.md).
 
 ## Support
 
 If you encounter any issues or have questions, please open an issue on the
-[GitHub repository](https://github.com/MaximillianGroupInc/StarCache).
+[GitHub repository](https://github.com/Starisian-Technologies/StarCache).

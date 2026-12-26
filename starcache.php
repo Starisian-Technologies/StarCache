@@ -1,16 +1,38 @@
 <?php
 
+/************************************************************************
+ * STARISIAN TECHNOLOGIES PROPRIETARY AND CONFIDENTIAL
+ * __________________
+ *
+ * Copyright © 2026 Starisian Technologies (Max Barrett)
+ * All Rights Reserved.
+ *
+ * NOTICE: All information, technical concepts, and intellectual property
+ * contained herein are, and remain the property of Starisian Technologies.
+ * This material is protected by trade secret, copyright, and patent law.
+ *
+ * Access to this software is granted strictly under the terms of a
+ * Starisian Technologies Service Agreement, Commercial License, or
+ * Employment Agreement. Dissemination, reproduction, or reverse
+ * engineering of this material is strictly forbidden unless prior
+ * written permission is obtained from Starisian Technologies.
+ ************************************************************************/
+
 /**
  * Plugin Name:  StarCache
- * Plugin URI:   https://github.com/MaximillianGroupInc/StarCache
+ * Plugin URI:   https://github.com/Starisian-Technologies/StarCache
  * Description:  Deterministic cache orchestration engine for WordPress. Auto-detects Redis,
  *               Memcached, Memcache, and OPcache; provides context-aware full-page caching,
  *               fragment caching, Varnish integration, version-based invalidation, and
- *               CSS/JS minification. Multisite-aware.
- * Version:      2.1.1
+ *               optional CSS/JS minification. Multisite-aware.
+ * x-release-please-start-version
+ * Version:      0.0.1
+ * x-release-please-end
+ * Requires PHP: 8.2
  * Author:       MaximillianGroup (Max Barrett)
  * Author URI:   https://github.com/MaximillianGroupInc
- * License:      Apache 2.0
+ * License:      Proprietary
+ * Text Domain:  starcache
  * Network:      true
  *
  * ---
@@ -38,12 +60,11 @@
  *
  *   define('STARCACHE_ASSET_DIR', '/var/www/html/wp-content/cache/starcache/assets');
  *   define('STARCACHE_ASSET_URL', 'https://example.com/wp-content/cache/starcache/assets');
- *   define('STARCACHE_MINIFY', false);     // set to false to disable asset minification
+ *   define('STARCACHE_MINIFY', true);      // opt in to asset minification (off by default)
  *
  * @package StarCache
  * @author  MaximillianGroup (Max Barrett) <maximilliangroup@gmail.com>
- * @version 2.1.1
- * @license Apache 2.0
+ * @license Proprietary, see LICENSE.md
  */
 
 declare(strict_types=1);

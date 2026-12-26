@@ -1,5 +1,11 @@
 <?php
 
+/************************************************************************
+ * STARISIAN TECHNOLOGIES - PROPRIETARY AND CONFIDENTIAL
+ * Copyright © 2026 Starisian Technologies (Max Barrett)
+ * Jurisdiction: Los Angeles, CA
+ ************************************************************************/
+
 /**
  * PHPUnit bootstrap — WordPress function stubs
  *
@@ -196,7 +202,7 @@ if (!function_exists('wp_mkdir_p')) {
 if (!function_exists('apply_filters')) {
     function apply_filters(string $tag, $value, ...$args)
     {
-        return $value;
+        return $GLOBALS['_starcache_test_filters'][$tag] ?? $value;
     }
 }
 

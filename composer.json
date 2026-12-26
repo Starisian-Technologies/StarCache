@@ -1,8 +1,8 @@
 {
   "name": "maximilliangroupinc/starcache",
-  "description": "Deterministic cache orchestration engine for WordPress. Auto-detects Redis, Memcached, Memcache; provides context-aware full-page caching, fragment caching, Varnish integration, version-based invalidation, and CSS/JS minification. Multisite-aware.",
+  "description": "Deterministic cache orchestration engine for WordPress. Auto-detects Redis, Memcached, Memcache; provides context-aware full-page caching, fragment caching, Varnish integration, version-based invalidation, and optional CSS/JS minification. Multisite-aware.",
   "type": "wordpress-muplugin",
-  "license": "Apache-2.0",
+  "license": "proprietary",
   "authors": [
     {
       "name": "MaximillianGroup (Max Barrett)",
