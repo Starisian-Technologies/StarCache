@@ -1,0 +1,175 @@
+# Release workflow (ADR-053), from the shared caller template in
+# sparxstar-code-conformance. release-please owns versions, tags and
+# CHANGELOG.md. Merging the release pull request publishes the MU-plugin ZIP.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing authorized release tag
+        required: true
+        type: string
+      sha:
+        description: Verified full commit SHA of that tag
+        required: true
+        type: string
+      original_run_id:
+        description: Original release build run ID, or 0 when this run rebuilds assets or has none
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  queue: max
+
+jobs:
+  prepare:
+    if: github.event_name == 'push'
+    uses: Starisian-Technologies/sparxstar-code-conformance/.github/workflows/semver-release.yml@v3.0.1
+    with:
+      app_client_id: ${{ vars.CONTRACT_SYNC_CLIENT_ID }}
+    secrets:
+      app_private_key: ${{ secrets.CONTRACT_SYNC_PRIVATE_KEY }}
+
+  package:
+    needs: [prepare]
+    if: needs.prepare.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the verified release commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the tag and build the archive
+        env:
+          TAG: ${{ needs.prepare.outputs.tag_name }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$SHA" ]]
+          asset="starcache-mu-plugin-$TAG.zip"
+          scripts/build-package.sh "$asset" "$PWD/dist"
+          digest="sha256:$(sha256sum "dist/$asset" | cut -d' ' -f1)"
+          jq -n --arg asset "$asset" --arg tag "$TAG" --arg sha "$SHA" --arg digest "$digest" \
+            '{asset: $asset, tag: $tag, sha: $sha, digest: $digest}' > dist/provenance.json
+      - name: Upload the release asset
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-asset-starcache-mu-plugin-${{ needs.prepare.outputs.tag_name }}.zip
+          path: |
+            dist/starcache-mu-plugin-${{ needs.prepare.outputs.tag_name }}.zip
+            dist/provenance.json
+          if-no-files-found: error
+
+  finalize:
+    needs: [prepare, package]
+    if: needs.prepare.outputs.release_created == 'true'
+    uses: Starisian-Technologies/sparxstar-code-conformance/.github/workflows/semver-release-finalize.yml@v3.0.1
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    with:
+      tag: ${{ needs.prepare.outputs.tag_name }}
+      version: ${{ needs.prepare.outputs.version }}
+      sha: ${{ needs.prepare.outputs.sha }}
+      expected-assets: ${{ format('["starcache-mu-plugin-{0}.zip"]', needs.prepare.outputs.tag_name) }}
+      expected-images: '[]'
+      expected-packages: '[]'
+      artifact-run-id: ${{ github.run_id }}
+      app_client_id: ${{ vars.CONTRACT_SYNC_CLIENT_ID }}
+    secrets:
+      app_private_key: ${{ secrets.CONTRACT_SYNC_PRIVATE_KEY }}
+
+  recovery-inputs:
+    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.inputs.outputs.version }}
+      run-id: ${{ steps.inputs.outputs.run-id }}
+    steps:
+      - name: Validate recovery inputs
+        id: inputs
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.sha }}
+          OLD_RUN: ${{ inputs.original_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$OLD_RUN" =~ ^[0-9]+$ ]]
+          [[ "$OLD_RUN" != 0 ]] || OLD_RUN="$GITHUB_RUN_ID"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "run-id=$OLD_RUN" >> "$GITHUB_OUTPUT"
+
+  # Rebuild only when no earlier run holds the artifacts (original_run_id 0).
+  recovery-package:
+    needs: [recovery-inputs]
+    if: inputs.original_run_id == '0'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the verified release commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the tag and build the archive
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$SHA" ]]
+          asset="starcache-mu-plugin-$TAG.zip"
+          scripts/build-package.sh "$asset" "$PWD/dist"
+          digest="sha256:$(sha256sum "dist/$asset" | cut -d' ' -f1)"
+          jq -n --arg asset "$asset" --arg tag "$TAG" --arg sha "$SHA" --arg digest "$digest" \
+            '{asset: $asset, tag: $tag, sha: $sha, digest: $digest}' > dist/provenance.json
+      - name: Upload the release asset
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-asset-starcache-mu-plugin-${{ inputs.tag }}.zip
+          path: |
+            dist/starcache-mu-plugin-${{ inputs.tag }}.zip
+            dist/provenance.json
+          if-no-files-found: error
+
+  recovery:
+    needs: [recovery-inputs, recovery-package]
+    if: >-
+      !cancelled() && needs.recovery-inputs.result == 'success' &&
+      (needs.recovery-package.result == 'success' || needs.recovery-package.result == 'skipped')
+    uses: Starisian-Technologies/sparxstar-code-conformance/.github/workflows/semver-release-finalize.yml@v3.0.1
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    with:
+      tag: ${{ inputs.tag }}
+      version: ${{ needs.recovery-inputs.outputs.version }}
+      sha: ${{ inputs.sha }}
+      expected-assets: ${{ format('["starcache-mu-plugin-{0}.zip"]', inputs.tag) }}
+      expected-images: '[]'
+      expected-packages: '[]'
+      artifact-run-id: ${{ needs.recovery-inputs.outputs.run-id }}
+      app_client_id: ${{ vars.CONTRACT_SYNC_CLIENT_ID }}
+    secrets:
+      app_private_key: ${{ secrets.CONTRACT_SYNC_PRIVATE_KEY }}

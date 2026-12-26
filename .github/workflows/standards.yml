@@ -5,14 +5,27 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # This repo is a PHP-only WordPress mu-plugin: no package.json, no
   # repo-owned CSS/media assets (StarAssetMinifier processes OTHER
   # plugins' enqueued assets at runtime — it does not ship its own).
   php:
-    uses: Starisian-Technologies/sparxstar-code-conformance/.github/workflows/php-enforcement.yml@v1
+    uses: Starisian-Technologies/sparxstar-code-conformance/.github/workflows/php-enforcement.yml@v3.0.1
     with:
       repo_type: wp-plugin
+      profile_version: v1
       enforcement_mode: advisory
     secrets:
       COMPOSER_RESOLVER_PRIVATE_KEY: ${{ secrets.COMPOSER_RESOLVER_PRIVATE_KEY }}
+
+  credentials:
+    uses: Starisian-Technologies/sparxstar-code-conformance/.github/workflows/credential-policy.yml@v3.0.1
+    permissions:
+      contents: read

@@ -7,6 +7,7 @@ parameters:
         - StarCacheContext.php
         - StarCacheKey.php
         - StarPageCache.php
+        - StarPluginLifecycle.php
         - StarQueryCache.php
         - StarResponseController.php
         - StarTransientCache.php
