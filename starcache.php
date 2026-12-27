@@ -26,7 +26,7 @@
  *               fragment caching, Varnish integration, version-based invalidation, and
  *               optional CSS/JS minification. Multisite-aware.
  * x-release-please-start-version
- * Version:      0.0.1
+ * Version:      0.1.0
  * x-release-please-end
  * Requires PHP: 8.2
  * Author:       MaximillianGroup (Max Barrett)
