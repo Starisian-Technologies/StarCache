@@ -1,5 +1,23 @@
 <?php
 
+/************************************************************************
+ * STARISIAN TECHNOLOGIES PROPRIETARY AND CONFIDENTIAL
+ * __________________
+ *
+ * Copyright © 2026 Starisian Technologies (Max Barrett)
+ * All Rights Reserved.
+ *
+ * NOTICE: All information, technical concepts, and intellectual property
+ * contained herein are, and remain the property of Starisian Technologies.
+ * This material is protected by trade secret, copyright, and patent law.
+ *
+ * Access to this software is granted strictly under the terms of a
+ * Starisian Technologies Service Agreement, Commercial License, or
+ * Employment Agreement. Dissemination, reproduction, or reverse
+ * engineering of this material is strictly forbidden unless prior
+ * written permission is obtained from Starisian Technologies.
+ ************************************************************************/
+
 declare(strict_types=1);
 
 namespace StarCache;
@@ -36,8 +54,7 @@ if (!defined('ABSPATH')) {
  *
  * @package StarCache
  * @author  MaximillianGroup (Max Barrett) <maximilliangroup@gmail.com>
- * @version 2.1.1
- * @license Apache 2.0
+ * @license Proprietary, see LICENSE.md
  */
 class StarAssetMinifier
 {
@@ -180,7 +197,7 @@ class StarAssetMinifier
     }
 
     /**
-     * @deprecated 2.1.1 Use {@see self::normalizeJs()} instead.
+     * @deprecated Use {@see self::normalizeJs()} instead.
      *             This alias will be removed in v3.0.
      * @param string $js
      * @return string
@@ -475,14 +492,20 @@ class StarAssetMinifier
     }
 
     /**
-     * Returns false when minification is explicitly disabled.
+     * Minification is opt-in: define STARCACHE_MINIFY as true, or return true
+     * from starcache_minify_enabled. Defining it as false always disables it.
+     *
+     * The regex-based CSS pass can corrupt URLs, calc() and relative asset paths.
      */
     private static function isEnabled(): bool
     {
         if (defined('STARCACHE_MINIFY') && STARCACHE_MINIFY === false) {
             return false;
         }
-        return (bool) apply_filters('starcache_minify_enabled', true);
+        return (bool) apply_filters(
+            'starcache_minify_enabled',
+            defined('STARCACHE_MINIFY') && (bool) STARCACHE_MINIFY
+        );
     }
 
     /**

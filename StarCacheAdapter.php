@@ -1,5 +1,23 @@
 <?php
 
+/************************************************************************
+ * STARISIAN TECHNOLOGIES PROPRIETARY AND CONFIDENTIAL
+ * __________________
+ *
+ * Copyright © 2026 Starisian Technologies (Max Barrett)
+ * All Rights Reserved.
+ *
+ * NOTICE: All information, technical concepts, and intellectual property
+ * contained herein are, and remain the property of Starisian Technologies.
+ * This material is protected by trade secret, copyright, and patent law.
+ *
+ * Access to this software is granted strictly under the terms of a
+ * Starisian Technologies Service Agreement, Commercial License, or
+ * Employment Agreement. Dissemination, reproduction, or reverse
+ * engineering of this material is strictly forbidden unless prior
+ * written permission is obtained from Starisian Technologies.
+ ************************************************************************/
+
 declare(strict_types=1);
 
 namespace StarCache;
@@ -25,8 +43,7 @@ use Exception;
  *
  * @package StarCache
  * @author  MaximillianGroup (Max Barrett) <maximilliangroup@gmail.com>
- * @version 2.1.1
- * @license Apache 2.0
+ * @license Proprietary, see LICENSE.md
  */
 class StarCacheAdapter
 {
@@ -188,11 +205,7 @@ class StarCacheAdapter
                     if (!is_string($value)) {
                         return ['found' => false, 'value' => false];
                     }
-                    $unserialized = unserialize($value, ['allowed_classes' => false]);
-                    if ($unserialized === false && $value !== serialize(false)) {
-                        return ['found' => false, 'value' => false];
-                    }
-                    return ['found' => true, 'value' => $unserialized];
+                    return self::decode($value);
 
                 case self::BACKEND_MEMCACHED:
                     $connection = self::memcachedConnection();
@@ -209,11 +222,7 @@ class StarCacheAdapter
                     if (!is_string($value)) {
                         return ['found' => false, 'value' => false];
                     }
-                    $unserialized = unserialize($value, ['allowed_classes' => false]);
-                    if ($unserialized === false && $value !== serialize(false)) {
-                        return ['found' => false, 'value' => false];
-                    }
-                    return ['found' => true, 'value' => $unserialized];
+                    return self::decode($value);
 
                 case self::BACKEND_MEMCACHE:
                     $connection = self::memcacheConnection();
@@ -232,11 +241,7 @@ class StarCacheAdapter
                     if (!is_string($value)) {
                         return ['found' => false, 'value' => false];
                     }
-                    $unserialized = unserialize($value, ['allowed_classes' => false]);
-                    if ($unserialized === false && $value !== serialize(false)) {
-                        return ['found' => false, 'value' => false];
-                    }
-                    return ['found' => true, 'value' => $unserialized];
+                    return self::decode($value);
 
                 default:
                     $found = false;
@@ -247,6 +252,29 @@ class StarCacheAdapter
             self::logError('StarCacheAdapter::getWithFound', $e);
             return ['found' => false, 'value' => false];
         }
+    }
+
+    /**
+     * Decode a value written by set().
+     *
+     * Objects are restored, as WordPress's own object cache does, so a hit
+     * returns the same type that was stored. A payload that can no longer be
+     * restored (for example after a class changed) is a miss, not a fatal error.
+     *
+     * @return array{found: bool, value: mixed}
+     */
+    private static function decode(string $payload): array
+    {
+        try {
+            $value = unserialize($payload);
+        } catch (\Throwable $e) {
+            error_log('[StarCache] Stored value could not be restored (' . get_class($e) . ')');
+            return ['found' => false, 'value' => false];
+        }
+        if ($value === false && $payload !== serialize(false)) {
+            return ['found' => false, 'value' => false];
+        }
+        return ['found' => true, 'value' => $value];
     }
 
     /**

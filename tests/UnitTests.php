@@ -1,5 +1,11 @@
 <?php
 
+/************************************************************************
+ * STARISIAN TECHNOLOGIES - PROPRIETARY AND CONFIDENTIAL
+ * Copyright © 2026 Starisian Technologies (Max Barrett)
+ * Jurisdiction: Los Angeles, CA
+ ************************************************************************/
+
 declare(strict_types=1);
 
 namespace StarCache\Tests;
@@ -104,6 +110,14 @@ class FakeMemcachedConnection extends \Memcached
     }
 }
 
+class UnrestorableValue
+{
+    public function __wakeup(): void
+    {
+        throw new \TypeError('incompatible class version');
+    }
+}
+
 class FakePredisPongResponse
 {
     public function getPayload(): string
@@ -137,7 +151,7 @@ class FakePredisStringOkResponse
 }
 
 /**
- * StarCache v2.1.1 Test Suite
+ * StarCache Test Suite
  *
  * These tests cover the core logic exercisable without a live WordPress or
  * cache-server environment:
@@ -164,6 +178,7 @@ class UnitTests extends TestCase
         $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
         // Reset the blog-ID stub to 1 so tests that modify it don't pollute later tests.
         $GLOBALS['_starcache_test_actions'] = [];
+        $GLOBALS['_starcache_test_filters'] = [];
         $GLOBALS['_starcache_test_blog_id'] = 1;
         $GLOBALS['_starcache_wp_cache_flush_calls'] = 0;
         $GLOBALS['_starcache_scheduled_events'] = [];
@@ -529,6 +544,7 @@ class UnitTests extends TestCase
         try {
             ob_start();
             StarPageCache::startPageCache();
+            echo 'live prefix;';
             StarResponseController::apply();
             self::assertTrue(StarResponseController::canSharePage());
 
@@ -538,9 +554,16 @@ class UnitTests extends TestCase
                 }
                 return $html;
             });
+            echo 'nested output;';
+            $depth = ob_get_level();
             $serve = new \ReflectionMethod(StarPageCache::class, 'serveCachedPage');
 
             self::assertFalse($serve->invoke(null, ['html' => 'cached page']));
+            self::assertSame($depth, ob_get_level(), 'Buffer owners must find the depth they left.');
+            echo 'template output';
+            ob_end_flush();
+            ob_end_flush();
+            self::assertSame('live prefix;nested output;template output', ob_get_contents());
             self::assertContains(
                 'Set-Cookie: nested=private',
                 $GLOBALS['_starcache_test_response_headers']
@@ -641,6 +664,11 @@ class UnitTests extends TestCase
             self::assertSame('template.php', $filter('template.php'));
             echo 'discarded page output';
             ob_end_clean();
+            // A cookie set after this point could no longer be detected.
+            self::assertContains(
+                'Cache-Control: no-store, no-cache, must-revalidate',
+                $GLOBALS['_starcache_test_response_headers']
+            );
             self::assertSame([], array_filter(
                 array_keys($GLOBALS['_starcache_wpcache']),
                 static fn ($key): bool => str_starts_with($key, 'starcache_page:')
@@ -655,6 +683,36 @@ class UnitTests extends TestCase
                 http_response_code($status);
             }
         }
+    }
+
+    public function testDiscardedBufferKeepsUpstreamPolicyUnlessPrivate(): void
+    {
+        $clean = PHP_OUTPUT_HANDLER_CLEAN | PHP_OUTPUT_HANDLER_FINAL;
+        $upstream = 'Cache-Control: public, max-age=600';
+
+        $GLOBALS['_starcache_test_response_headers'] = [$upstream];
+        StarResponseController::apply();
+        StarPageCache::capturePageOutput('', $clean);
+        self::assertContains($upstream, $GLOBALS['_starcache_test_response_headers']);
+
+        $GLOBALS['_starcache_test_response_headers'][] = 'Set-Cookie: session=private';
+        StarPageCache::capturePageOutput('', $clean);
+        self::assertNotContains($upstream, $GLOBALS['_starcache_test_response_headers']);
+    }
+
+    public function testLongRequestUrlsBuildDistinctPageKeys(): void
+    {
+        $url = 'https://example.com/?fbclid=' . str_repeat('x', 4000);
+        self::assertSame(64, strlen($this->buildPageKeyForTest($url)));
+        self::assertNotSame($this->buildPageKeyForTest($url), $this->buildPageKeyForTest($url . 'y'));
+    }
+
+    public function testMinificationIsOffByDefaultAndCanBeEnabled(): void
+    {
+        $enabled = new \ReflectionMethod(StarAssetMinifier::class, 'isEnabled');
+        self::assertFalse($enabled->invoke(null));
+        $GLOBALS['_starcache_test_filters']['starcache_minify_enabled'] = true;
+        self::assertTrue($enabled->invoke(null));
     }
 
     public function testPageBypassPreservesUpstreamPoliciesAtBothGates(): void
@@ -1744,6 +1802,7 @@ class UnitTests extends TestCase
         ];
         $GLOBALS['wp_styles'] = $styles;
 
+        $GLOBALS['_starcache_test_filters']['starcache_minify_enabled'] = true;
         StarAssetMinifier::init();
         StarAssetMinifier::processStyles();
         $this->assertSame(
@@ -1777,6 +1836,32 @@ class UnitTests extends TestCase
             new FakeRedisConnection(),
             [false, ['a' => 1], 'hello', null]
         );
+    }
+
+    public function testBackendHitsRestoreObjects(): void
+    {
+        $backends = [
+            StarCacheAdapter::BACKEND_REDIS => new FakeRedisConnection(),
+            StarCacheAdapter::BACKEND_MEMCACHED => new FakeMemcachedConnection(),
+        ];
+        foreach ($backends as $backend => $connection) {
+            $this->setAdapterBackendForTest($backend, $connection);
+            $value = [(object) ['title' => 'Hello']];
+            self::assertTrue(StarCacheAdapter::set('objects', $value, 60, 'grp'));
+            self::assertEquals($value, StarCacheAdapter::get('objects', 'grp'));
+        }
+    }
+
+    public function testUnrestorableObjectIsAMiss(): void
+    {
+        $this->setAdapterBackendForTest(StarCacheAdapter::BACKEND_REDIS, new FakeRedisConnection());
+        self::assertTrue(StarCacheAdapter::set('broken', new UnrestorableValue(), 60, 'grp'));
+        $log = ini_set('error_log', '/dev/null');
+        try {
+            self::assertFalse(StarCacheAdapter::getWithFound('broken', 'grp')['found']);
+        } finally {
+            ini_set('error_log', (string) $log);
+        }
     }
 
     public function testBackendRoundTripMemcachedValues(): void
@@ -1956,6 +2041,7 @@ class UnitTests extends TestCase
         $this->assertNotSame($page1, $page2);
 
         // Asset cache directory space
+        $GLOBALS['_starcache_test_filters']['starcache_minify_enabled'] = true;
         $GLOBALS['_starcache_test_blog_id'] = 1;
         StarAssetMinifier::init();
         $dir1 = $this->readAssetCacheDir();

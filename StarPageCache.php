@@ -1,5 +1,23 @@
 <?php
 
+/************************************************************************
+ * STARISIAN TECHNOLOGIES PROPRIETARY AND CONFIDENTIAL
+ * __________________
+ *
+ * Copyright © 2026 Starisian Technologies (Max Barrett)
+ * All Rights Reserved.
+ *
+ * NOTICE: All information, technical concepts, and intellectual property
+ * contained herein are, and remain the property of Starisian Technologies.
+ * This material is protected by trade secret, copyright, and patent law.
+ *
+ * Access to this software is granted strictly under the terms of a
+ * Starisian Technologies Service Agreement, Commercial License, or
+ * Employment Agreement. Dissemination, reproduction, or reverse
+ * engineering of this material is strictly forbidden unless prior
+ * written permission is obtained from Starisian Technologies.
+ ************************************************************************/
+
 declare(strict_types=1);
 
 namespace StarCache;
@@ -40,8 +58,7 @@ use Exception;
  *
  * @package StarCache
  * @author  MaximillianGroup (Max Barrett) <maximilliangroup@gmail.com>
- * @version 2.1.1
- * @license Apache 2.0
+ * @license Proprietary, see LICENSE.md
  */
 class StarPageCache
 {
@@ -131,9 +148,17 @@ class StarPageCache
      */
     public static function capturePageOutput(string $html, int $phase): string
     {
-        if (
-            self::$servingHit || ($phase & PHP_OUTPUT_HANDLER_CLEAN) !== 0
-        ) {
+        if (self::$servingHit) {
+            return $html;
+        }
+
+        if (($phase & PHP_OUTPUT_HANDLER_CLEAN) !== 0) {
+            // Nothing is stored. Once this buffer is gone no later phase can
+            // recheck privacy, so the public policy must not outlive it.
+            if (($phase & PHP_OUTPUT_HANDLER_FINAL) !== 0) {
+                self::$currentPageKey = null;
+                StarResponseController::withdrawPublicPolicy();
+            }
             return $html;
         }
 
@@ -219,31 +244,40 @@ class StarPageCache
                 return false;
             }
         }
-        while (ob_get_level() >= $level) {
-            if (!ob_end_clean()) {
-                return false;
+        // Finalize nested handlers into our own buffer: they may still add private
+        // headers, and their output must survive if the hit is declined.
+        $closed = 0;
+        while (ob_get_level() > $level) {
+            if (!ob_end_flush()) {
+                break;
             }
+            $closed++;
         }
+        $finalized = ob_get_level() === $level;
         if (
-            StarResponseController::hasPrivateResponseHeaders()
+            !$finalized
+            || StarResponseController::hasPrivateResponseHeaders()
             || !StarResponseController::canSharePage()
         ) {
+            // Keep the nesting depth that the owners of the closed buffers expect.
+            while ($closed-- > 0) {
+                ob_start();
+            }
             self::$currentPageKey = null;
             StarResponseController::doNotCache();
             return false;
         }
         self::$servingHit = true;
+        if (!ob_end_clean()) {
+            self::$servingHit = false;
+            self::$currentPageKey = null;
+            StarResponseController::doNotCache();
+            return false;
+        }
         self::$bufferLevel = null;
-        // Keep any policy or metadata already emitted by this request.
-        $current = [];
-        foreach (headers_list() as $line) {
-            $current[strtolower(explode(':', $line, 2)[0])] = true;
-        }
-        foreach (self::contentHeaders(is_array($cached['headers'] ?? null) ? $cached['headers'] : []) as $line) {
-            if (!isset($current[strtolower(explode(':', $line, 2)[0])])) {
-                header($line, false);
-            }
-        }
+        StarResponseController::replayHeaders(
+            self::contentHeaders(is_array($cached['headers'] ?? null) ? $cached['headers'] : [])
+        );
         StarResponseController::hit();
         self::sendCacheTags();
         $html = $cached['html'] ?? '';
@@ -526,11 +560,18 @@ class StarPageCache
      * Uses StarCacheKey::build() so that context and version are automatically
      * included and all key construction rules are applied consistently.
      *
+     * The URL is hashed because request URLs are unbounded, while
+     * StarCacheKey rejects references longer than its maximum length.
+     *
      * @param string $url
      */
     private static function buildPageKeyFromUrl(string $url): string
     {
-        return StarCacheKey::build('page-v2|' . $url, null, StarVersionStore::GROUP_PAGES);
+        return StarCacheKey::build(
+            'page-v3|' . StarCacheKey::star_hashKey($url),
+            null,
+            StarVersionStore::GROUP_PAGES
+        );
     }
 
     /**

@@ -1,5 +1,11 @@
 <?php
 
+/************************************************************************
+ * STARISIAN TECHNOLOGIES - PROPRIETARY AND CONFIDENTIAL
+ * Copyright © 2026 Starisian Technologies (Max Barrett)
+ * Jurisdiction: Los Angeles, CA
+ ************************************************************************/
+
 declare(strict_types=1);
 
 /**
@@ -345,8 +351,8 @@ if (!function_exists('is_multisite')) {
     function is_multisite(): bool { return false; }
 }
 if (!function_exists('get_sites')) {
-    /** @return array<int,int> */
-    function get_sites(array $args = []): array { return []; }
+    /** @return array<int,int>|int */
+    function get_sites(array $args = []): array|int { return []; }
 }
 if (!function_exists('switch_to_blog')) {
     function switch_to_blog(int $new_blog_id, bool $deprecated = true): true { return true; }

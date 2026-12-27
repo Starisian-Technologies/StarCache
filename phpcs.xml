@@ -10,6 +10,8 @@
     <file>StarCacheContext.php</file>
     <file>StarCacheKey.php</file>
     <file>StarPageCache.php</file>
+    <file>StarPluginLifecycle.php</file>
+    <file>uninstall.php</file>
     <file>StarQueryCache.php</file>
     <file>StarResponseController.php</file>
     <file>StarTransientCache.php</file>

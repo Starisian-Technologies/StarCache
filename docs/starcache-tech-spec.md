@@ -2,7 +2,6 @@
 product_id: starcache
 name: "StarCache"
 status: review
-version: "2.1.1"
 owner: "@MaximillianGroup"
 last_reviewed: "2026-07-01"
 spec_id_prefix: "STARCACHE"
@@ -26,7 +25,7 @@ Redis, Memcached, Memcache, or the WordPress object cache.
 
 - Repo: `Starisian-Technologies/StarCache`
 - Product key: `starcache`
-- License: Apache 2.0
+- License: Proprietary, see `LICENSE.md`
 - Language/runtime: PHP 8.2+, `declare(strict_types=1)` in every file
 - Owner: MaximillianGroup (Max Barrett) — see YAML frontmatter `owner`
 
@@ -103,7 +102,12 @@ Given a normal WordPress request, the following hook order MUST hold:
 (see Current state).
 
 Buffering starts at init. Hits wait until template selection so routing and
-access checks can run; buffered output is discarded before replaying a hit.
+access checks can run. Before replaying a hit, nested output handlers are
+finalized and privacy is rechecked; live output is discarded only once the
+hit is accepted, and is kept when the hit is declined. If the page buffer is
+discarded by other code, StarCache withdraws its public policy, because later
+headers can no longer be checked. Page keys hash the URL, so URL length is
+unbounded.
 Cookie and credential requests bypass sharing. Storage
 requires a successful HTML response with public policy after rendering.
 Eligible responses with an upstream `Cache-Control` or `Expires` policy bypass
@@ -123,6 +127,13 @@ loader at the MU-plugin root and companion class files in the adjacent
 Composer layouts where its companion classes are beside the loader. An
 incomplete installation MUST fail with a descriptive exception naming the
 missing file rather than an unqualified `require_once` warning.
+
+Adapter reads restore the stored type, objects included. A payload that can no
+longer be restored is a miss.
+
+Deployment prerequisite: only trusted application servers may write to the
+cache backend, because restoring objects from an attacker's payload could run
+code.
 
 ## Data model
 
@@ -200,11 +211,11 @@ Runtime: PHP 8.2+, WordPress (any version providing the hooks listed
 above). Optional PHP extensions: `redis` (PhpRedis) or `predis/predis`,
 `memcached`, `memcache`. No required Composer packages beyond PHP itself
 (`composer.json` `require.php: ^8.2`) — StarCache's own dependency tree
-has no private packages. `standards.yml` and `governance.yml` still pass
+has no private packages. `standards.yml` still passes
 `COMPOSER_RESOLVER_PRIVATE_KEY` through to the org's reusable
-`php-enforcement.yml` / `fetch-specs.yml` workflows, per the platform
-template — that secret is for those reusable workflows' own use, not
-because this repo's `composer install` needs private-package auth.
+`php-enforcement.yml` workflow, per the platform template — that secret is
+for the reusable workflow's own use, not because this repo's
+`composer install` needs private-package auth.
 
 Dev-only: `phpunit/phpunit ^10.0`, `squizlabs/php_codesniffer ^3.9`,
 `phpstan/phpstan ^2.0` — all public packages.
@@ -251,14 +262,15 @@ this point and should be updated separately to mark the item complete.
 
 - Core caching, invalidation, and header logic (`StarCacheContext`,
   `StarCacheAdapter`, `StarCacheKey`, `StarVersionStore`, `StarPageCache`,
-  `StarResponseController`, `StarCache`) is implemented and in active use
-  at v2.1.1.
+  `StarResponseController`, `StarCache`) is implemented and in active use.
 - `StarTransientCache` is stable and active.
 - `StarQueryCache` is present but deprecated — its hook-based
   `posts_pre_query`/`the_posts` registration is intentionally NOT wired
   in `starcache.php`; only the standalone `cachedWpdbQuery()` helper
   remains callable directly.
-- `StarAssetMinifier` is present and active but flagged in
+- `StarAssetMinifier` is present but off by default; `STARCACHE_MINIFY` or
+  `starcache_minify_enabled` opts in. Its CSS pass can corrupt URLs, `calc()`
+  and relative asset paths. It is flagged in
   `TECHNICAL-SPECIFICATION.md` for extraction to a companion plugin
   before v3.0.
 - Test suite: `tests/UnitTests.php` with WordPress function stubs in
@@ -285,11 +297,16 @@ this point and should be updated separately to mark the item complete.
 
 ## Changelog
 
+- 2026-12-26 — Asset minification is off by default. Page keys hash the URL.
+  Declined hits keep live output, and a discarded page buffer withdraws the
+  public policy. Adapter hits restore objects. License changed to
+  proprietary by owner decision. The version is managed only by release-please.
+
 - 2026-09-18 — Corrected the MU-plugin release layout and loader discovery
   contract so the root loader resolves companion classes from `starcache/`
   while retaining flat/Composer installation compatibility.
 - 2026-07-01 — Initial spec bootstrapped from `TECHNICAL-SPECIFICATION.md`
-  and the current codebase (v2.1.1). Status set to `review`; proposed to
+  and the codebase at that time (then labelled v2.1.1). Status set to `review`; proposed to
   the spec registry for canonical promotion. Fixed `owner` handle and
   OQ numbering gap (`OQ-003`/`OQ-004` restored).
 
